@@ -54,6 +54,7 @@ uniform float uTime;
 uniform vec2 uPos;
 uniform float uHead;
 uniform vec2 uLook;
+uniform float uCamY;
 uniform vec3 uZen, uHor, uSunC, uSunDir;
 uniform float uLight, uAmb, uStars;
 
@@ -146,10 +147,8 @@ vec3 sky(vec3 rd, vec3 L, vec3 fogCol){
 void main(){
   vec2 uv = (gl_FragCoord.xy - 0.5 * uRes) / uRes.y;
 
-  // 相机：沿航向前进，高度随地势起伏
-  vec2 hd = vec2(sin(uHead), cos(uHead));
-  float gh = max(max(terrain(uPos, 6.0), terrain(uPos + hd * 0.5, 6.0)), terrain(uPos + hd * 1.0, 6.0));
-  float camY = smax(0.98 + 0.15 * noise(uPos * 0.08), gh + 0.3, 14.0);
+  // 相机高度由 JS 平滑计算（uCamY）；这里只做防穿地兜底，正常飞行时不会触发
+  float camY = max(uCamY, terrain(uPos, 6.0) + 0.08);
   vec3 ro = vec3(uPos.x, camY, uPos.y);
 
   float yw = uHead + uLook.x, pt = uLook.y - 0.07;
@@ -256,7 +255,7 @@ void main(){
   var buf = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, buf);
   gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1,-1, 3,-1, -1,3]), gl.STATIC_DRAW);
   var loc = gl.getAttribLocation(pr, 'a'); gl.enableVertexAttribArray(loc); gl.vertexAttribPointer(loc, 2, gl.FLOAT, false, 0, 0);
-  var U = {}; ['uRes','uTime','uPos','uHead','uLook','uZen','uHor','uSunC','uSunDir','uLight','uAmb','uStars'].forEach(function(n){ U[n] = gl.getUniformLocation(pr, n); });
+  var U = {}; ['uRes','uTime','uPos','uHead','uLook','uCamY','uZen','uHor','uSunC','uSunDir','uLight','uAmb','uStars'].forEach(function(n){ U[n] = gl.getUniformLocation(pr, n); });
 
   // ---- 色板：晨 / 午 / 暮 / 夜，缓慢轮换 ----
   var PAL = [
@@ -287,6 +286,57 @@ void main(){
   var phase = 0.35 + (seedMatch ? r01(seed + 3) * 4 : Math.random() * 4);
   var look = [0, 0], lookT = [0, 0];
   var T0 = performance.now(), simT = 0;
+
+  // ---- 地形（与着色器同一公式；用 float32 计算，才能与 GPU 结果一致）----
+  var F = Math.fround, K1 = F(.1031), K2 = F(33.33);
+  function fr(x){ return F(x - Math.floor(x)); }
+  function hash12(px, py){
+    var x = fr(F(px * K1)), y = fr(F(py * K1)), z = x;
+    var d = F(F(F(x * F(y + K2)) + F(y * F(z + K2))) + F(z * F(x + K2)));
+    x = F(x + d); y = F(y + d); z = F(z + d);
+    return fr(F(F(x + y) * z));
+  }
+  function noise(px, py){
+    var ix = Math.floor(px), iy = Math.floor(py), fx = px - ix, fy = py - iy;
+    var ux = fx * fx * (3 - 2 * fx), uy = fy * fy * (3 - 2 * fy);
+    var a = hash12(ix, iy), b = hash12(ix + 1, iy), c = hash12(ix, iy + 1), d = hash12(ix + 1, iy + 1);
+    var ab = a + (b - a) * ux, cd = c + (d - c) * ux;
+    return ab + (cd - ab) * uy;
+  }
+  function terrain(px, py, oct){
+    var qx = F(px * F(0.26)), qy = F(py * F(0.26)), h = 0, a = 0.5;
+    for(var i = 0; i < 6; i++){
+      var k = Math.min(1, Math.max(0, oct - i)); if(k <= 0) break;
+      var n = noise(qx, qy); n = 1 - Math.abs(2 * n - 1); n *= n;
+      h += a * n * k; a *= 0.5;
+      var nx = F(F(1.6 * qx) - F(1.2 * qy)), ny = F(F(1.2 * qx) + F(1.6 * qy)); qx = nx; qy = ny;
+    }
+    var big = noise(F(px * F(0.035)) + 17.3, F(py * F(0.035)) + 4.1);
+    var t = Math.min(1, Math.max(0, (big - 0.15) / 0.7));
+    return h * (0.25 + t * t * (3 - 2 * t)) * 1.2;
+  }
+  function smax(a, b, k){ var m = Math.max(a, b); return m + Math.log(Math.exp(k * (a - m)) + Math.exp(k * (b - m))) / k; }
+
+  // ---- 相机高度：前方 1.6 单位内密集采样取软最大值，再用临界阻尼弹簧追随 ----
+  // （原先在着色器里对 3 个点取硬 max 且无时间平滑：哪个采样点"当家"一换，爬升速度就突变，看起来一顿一顿）
+  function camTarget(px, py, hd){
+    var hx = Math.sin(hd), hy = Math.cos(hd), s = 0, base = terrain(px, py, 4);
+    for(var i = 0; i <= 16; i++){
+      var dd = i * 0.1;
+      s += Math.exp(18 * (terrain(px + hx * dd, py + hy * dd, 4) - 0.05 * dd - base));
+    }
+    var g = base + Math.log(s / 17) / 18;
+    return smax(0.98 + 0.15 * noise(px * 0.08, py * 0.08), g + 0.38, 14);
+  }
+  var camY = null, camV = 0;
+  function updateCam(dt){
+    var T = camTarget(pos[0], pos[1], head);
+    if(camY === null){ camY = T; camV = 0; return; }
+    var w = 2.2, n = Math.ceil(dt / 0.01), h = dt / n;   // 小步积分，帧率掉时也稳定
+    for(var i = 0; i < n; i++){ camV += (w * w * (T - camY) - 2 * w * camV) * h; camY += camV * h; }
+    var fl = terrain(pos[0], pos[1], 6) + 0.15;
+    if(camY < fl){ camY = fl; camV = Math.max(camV, 0); }
+  }
 
   // ---- 分辨率自适应 ----
   var q = 0.5, base = Math.min(window.devicePixelRatio || 1, 2), W = 0, H = 0;
@@ -403,6 +453,7 @@ void main(){
     head = steer + auto;
     pos[0] += Math.sin(head) * speed * dt;
     pos[1] += Math.cos(head) * speed * dt;
+    updateCam(dt);
 
     phase += dt / PHASE_SEC;
     var P = palette(phase);
@@ -415,6 +466,7 @@ void main(){
     gl.uniform2f(U.uPos, pos[0], pos[1]);
     gl.uniform1f(U.uHead, head);
     gl.uniform2f(U.uLook, look[0], look[1]);
+    gl.uniform1f(U.uCamY, camY);
     gl.uniform3fv(U.uZen, P.zen); gl.uniform3fv(U.uHor, P.hor); gl.uniform3fv(U.uSunC, P.sun);
     gl.uniform3fv(U.uSunDir, sd);
     gl.uniform1f(U.uLight, P.light); gl.uniform1f(U.uAmb, P.amb); gl.uniform1f(U.uStars, P.stars);
@@ -425,7 +477,7 @@ void main(){
   }
   resize();
   requestAnimationFrame(frame);
-  window.__mist = {setPhase:function(p){ phase = p; }, q:function(){ return q; }};
+  window.__mist = {setPhase:function(p){ phase = p; }, q:function(){ return q; }, cam:function(){ return {y:camY, v:camV, ground:terrain(pos[0], pos[1], 6)}; }, terrain:terrain};
 })();
 </script>
 </body>
