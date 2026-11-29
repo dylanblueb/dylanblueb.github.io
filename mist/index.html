@@ -1,0 +1,408 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
+<meta name="theme-color" content="#0b1020">
+<title>云海 · 雾中山峦飞行</title>
+<style>
+*{box-sizing:border-box;margin:0;padding:0;-webkit-tap-highlight-color:transparent}
+html,body{height:100%;background:#0b1020;color:#eef1f8;overflow:hidden;overscroll-behavior:none;
+  font-family:-apple-system,"PingFang SC","Helvetica Neue",Arial,sans-serif;touch-action:none;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none}
+canvas{position:fixed;inset:0;width:100%;height:100%;display:block}
+.ui{position:fixed;left:0;right:0;display:flex;gap:10px;align-items:center;padding:calc(env(safe-area-inset-top) + 12px) 14px 0;z-index:3;transition:opacity 1.2s;pointer-events:none}
+.ui.hide{opacity:0}
+.ui a,.ui button{pointer-events:auto;color:#fff;text-decoration:none;font:inherit;font-size:13px;background:rgba(255,255,255,.14);
+  border:1px solid rgba(255,255,255,.22);border-radius:999px;padding:6px 14px;backdrop-filter:blur(8px);-webkit-backdrop-filter:blur(8px)}
+.ui .sp{flex:1}
+.ui button.off{opacity:.5}
+#start{position:fixed;inset:0;z-index:5;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px;text-align:center;padding:30px;
+  background:radial-gradient(ellipse at 50% 60%,rgba(20,28,56,.35),rgba(6,9,20,.82));backdrop-filter:blur(3px);-webkit-backdrop-filter:blur(3px);transition:opacity 1.6s}
+#start.gone{opacity:0;pointer-events:none}
+#start h1{font-weight:200;font-size:2.4rem;letter-spacing:.35em;padding-left:.35em}
+#start p{font-size:.95rem;line-height:1.9;color:#c5cce0}
+#go{pointer-events:auto;margin-top:10px;font:inherit;font-size:1rem;letter-spacing:.2em;padding:12px 34px;border-radius:999px;color:#fff;cursor:pointer;
+  background:rgba(255,255,255,.12);border:1px solid rgba(255,255,255,.35)}
+#go:active{background:rgba(255,255,255,.25)}
+#hint{position:fixed;left:0;right:0;bottom:calc(env(safe-area-inset-bottom) + 22px);text-align:center;font-size:13px;letter-spacing:.12em;color:rgba(255,255,255,.75);
+  z-index:3;opacity:0;transition:opacity 1.5s;pointer-events:none;text-shadow:0 1px 8px rgba(0,0,0,.45)}
+#hint.show{opacity:1}
+#err{position:fixed;inset:0;display:none;align-items:center;justify-content:center;padding:30px;text-align:center;z-index:9;line-height:1.8}
+</style>
+</head>
+<body>
+<canvas id="cv"></canvas>
+<div class="ui" id="ui">
+  <a href="/">← 实验室</a>
+  <span class="sp"></span>
+  <button id="bTilt" style="display:none">倾斜 开</button>
+  <button id="bCal" style="display:none">归中</button>
+</div>
+<div id="hint"></div>
+<div id="start">
+  <h1>云 海</h1>
+  <p>一直向前飞，没有终点。<br>晨、午、暮、夜会自己轮换。<br>倾斜手机环顾四周，也可以用手指拖动。</p>
+  <button id="go">轻触开始</button>
+</div>
+<div id="err">此浏览器不支持 WebGL，无法显示云海。</div>
+
+<script id="fs" type="x-shader/x-fragment">
+precision highp float;
+uniform vec2 uRes;
+uniform float uTime;
+uniform vec2 uPos;
+uniform float uHead;
+uniform vec2 uLook;
+uniform vec3 uZen, uHor, uSunC, uSunDir;
+uniform float uLight, uAmb, uStars;
+
+const float SC = 0.26;
+const float TMAX = 40.0;
+const float CL = 0.46;
+
+float hash12(vec2 p){
+  vec3 p3 = fract(vec3(p.xyx) * .1031);
+  p3 += dot(p3, p3.yzx + 33.33);
+  return fract((p3.x + p3.y) * p3.z);
+}
+float noise(vec2 p){
+  vec2 i = floor(p), f = fract(p);
+  vec2 u = f * f * (3.0 - 2.0 * f);
+  float a = hash12(i), b = hash12(i + vec2(1,0)), c = hash12(i + vec2(0,1)), d = hash12(i + vec2(1,1));
+  return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
+}
+float terrain(vec2 p, float oct){
+  vec2 q = p * SC;
+  float h = 0.0, a = 0.5, w = 1.0;
+  for(int i = 0; i < 6; i++){
+    float k = clamp(oct - float(i), 0.0, 1.0);
+    if(k <= 0.0) break;
+    float n = noise(q);
+    n = 1.0 - abs(2.0 * n - 1.0);
+    n *= n;
+    h += a * n * k;
+    a *= 0.5;
+    q = mat2(1.6, 1.2, -1.2, 1.6) * q;
+  }
+  float big = noise(p * 0.035 + vec2(17.3, 4.1));
+  float t = clamp((big - 0.15) / 0.7, 0.0, 1.0);
+  float m = 0.25 + t * t * (3.0 - 2.0 * t);
+  return h * m * 1.2;
+}
+float fbm(vec2 p){
+  float s = 0.0, a = 0.5;
+  for(int i = 0; i < 4; i++){ s += a * noise(p); p = mat2(1.6, 1.2, -1.2, 1.6) * p; a *= 0.5; }
+  return s;
+}
+float smax(float a, float b, float k){ return log(exp(k * a) + exp(k * b)) / k; }
+
+float softShadow(vec3 p, vec3 L){
+  float sh = 1.0, t = 0.03;
+  for(int i = 0; i < 14; i++){
+    vec3 q = p + L * t;
+    float h = q.y - terrain(q.xz, 3.0);
+    sh = min(sh, 7.0 * h / t);
+    t += clamp(h, 0.03, 0.3);
+    if(sh < 0.0 || t > 4.0) break;
+  }
+  return clamp(sh, 0.0, 1.0);
+}
+
+vec3 sky(vec3 rd, vec3 L, vec3 fogCol){
+  float y = clamp(rd.y, 0.0, 1.0);
+  vec3 c = mix(uHor, uZen, pow(y, 0.55));
+  c = mix(fogCol, c, smoothstep(0.0, 0.08, rd.y));
+  float sd = max(dot(rd, L), 0.0);
+  c += uSunC * (pow(sd, 6.0) * 0.22 + pow(sd, 60.0) * 0.35 + pow(sd, 1500.0) * 3.0) * (0.35 + 0.65 * uLight);
+  if(uStars > 0.01 && rd.y > 0.02){
+    vec2 sp = rd.xz / (rd.y + 0.25) * 55.0;
+    float s = hash12(floor(sp));
+    float tw = 0.6 + 0.4 * sin(uTime * 2.0 + s * 60.0);
+    c += vec3(0.8, 0.85, 1.0) * step(0.9965, s) * tw * uStars * smoothstep(0.02, 0.25, rd.y);
+  }
+  return c;
+}
+
+void main(){
+  vec2 uv = (gl_FragCoord.xy - 0.5 * uRes) / uRes.y;
+
+  // 相机：沿航向前进，高度随地势起伏
+  vec2 hd = vec2(sin(uHead), cos(uHead));
+  float gh = max(max(terrain(uPos, 6.0), terrain(uPos + hd * 0.5, 6.0)), terrain(uPos + hd * 1.0, 6.0));
+  float camY = smax(0.98 + 0.15 * noise(uPos * 0.08), gh + 0.3, 14.0);
+  vec3 ro = vec3(uPos.x, camY, uPos.y);
+
+  float yw = uHead + uLook.x, pt = uLook.y - 0.07;
+  vec3 fwd = vec3(sin(yw) * cos(pt), sin(pt), cos(yw) * cos(pt));
+  vec3 rgt = vec3(cos(yw), 0.0, -sin(yw));
+  vec3 up  = vec3(-sin(yw) * sin(pt), cos(pt), -cos(yw) * sin(pt));
+  vec3 rd = normalize(fwd * 1.35 + rgt * uv.x + up * uv.y);
+  vec3 L = normalize(uSunDir);
+
+  vec3 fogCol = mix(uHor, uSunC, pow(max(dot(rd, L), 0.0), 5.0) * 0.35 * uLight) ;
+  vec3 col;
+  float thit = TMAX;
+  bool hit = false;
+
+  if(rd.y < 0.35){
+    float t = 0.03;
+    for(int i = 0; i < 130; i++){
+      vec3 p = ro + rd * t;
+      float oct = clamp(6.5 - t * 0.2, 2.5, 6.0);
+      float h = p.y - terrain(p.xz, oct);
+      if(h < 0.0008 * t){ hit = true; break; }
+      if(p.y > 1.5 && rd.y > 0.0) break;
+      t += h * 0.3 + 0.0006 * t;
+      if(t > TMAX) break;
+    }
+    if(hit) thit = t;
+  }
+
+  if(hit){
+    vec3 p = ro + rd * thit;
+    float oct = clamp(6.5 - thit * 0.2, 2.5, 6.0);
+    float e = 0.002 + 0.0012 * thit;
+    float h0 = terrain(p.xz, oct);
+    vec3 n = normalize(vec3(h0 - terrain(p.xz + vec2(e, 0.0), oct), e, h0 - terrain(p.xz + vec2(0.0, e), oct)));
+    float slope = 1.0 - n.y;
+    float nz = noise(p.xz * 5.0);
+    vec3 rock = mix(vec3(0.50, 0.47, 0.46), vec3(0.24, 0.25, 0.29), smoothstep(0.08, 0.45, slope));
+    vec3 low = vec3(0.20, 0.29, 0.24) * (0.8 + 0.4 * nz);
+    vec3 c = mix(low, rock, smoothstep(0.2, 0.55, p.y + 0.12 * (nz - 0.5)));
+    float snow = smoothstep(0.62, 0.78, p.y + 0.07 * (nz - 0.5) - slope * 0.45);
+    c = mix(c, vec3(0.93, 0.95, 1.0), snow);
+    float dif = clamp(dot(n, L), 0.0, 1.0);
+    float sh = dif > 0.0 ? softShadow(p + n * 0.004, L) : 0.0;
+    vec3 amb = mix(uZen, uHor, 0.5) * (0.55 + 0.45 * n.y) * 0.75;
+    c *= uSunC * dif * sh * uLight * 1.25 + amb;
+    float f = 1.0 - exp(-thit * 0.03 - thit * thit * 0.0016);
+    col = mix(c, fogCol, f);
+  } else {
+    col = sky(rd, L, fogCol);
+  }
+
+  // 云海：两层，按穿过的厚度决定遮挡
+  if(rd.y < -0.0005){
+    float tc = (CL - ro.y) / rd.y;
+    if(tc > 0.0 && tc < thit){
+      vec2 cp = ro.xz + rd.xz * tc;
+      vec2 drift = vec2(uTime * 0.006, uTime * 0.004);
+      float d = smoothstep(0.34, 0.74, fbm(cp * 0.5 + drift));
+      float a = 1.0 - exp(-(thit - tc) * 4.0 * (0.12 + d));
+      float lit = clamp(0.5 + 3.0 * (fbm(cp * 0.5 + drift) - fbm(cp * 0.5 + drift + L.xz * 0.1)), 0.0, 1.0);
+      vec3 sunLit = uSunC * uLight * 0.85 + mix(uZen, uHor, 0.6) * 0.75;
+      vec3 shaded = mix(uZen, uHor, 0.5) * 0.62;
+      vec3 cc = mix(shaded, sunLit, lit);
+      cc = mix(cc, fogCol, 1.0 - exp(-tc * 0.05 - tc * tc * 0.0012));
+      col = mix(col, cc, a);
+    }
+    float tc2 = (CL + 0.3 - ro.y) / rd.y;
+    if(tc2 > 0.0 && tc2 < thit){
+      vec2 cp = ro.xz + rd.xz * tc2;
+      float d2 = smoothstep(0.5, 0.85, fbm(cp * 0.3 + vec2(31.0, 7.0) - vec2(uTime * 0.01, 0.0)));
+      float a2 = d2 * 0.4 * exp(-tc2 * 0.06);
+      vec3 cc2 = (uSunC * uLight * 0.5 + mix(uZen, uHor, 0.6) * 0.8);
+      cc2 = mix(cc2, fogCol, 1.0 - exp(-tc2 * 0.05));
+      col = mix(col, cc2, a2);
+    }
+  }
+
+  col *= uAmb;
+  col = col / (1.0 + 0.18 * col);
+  col *= 1.0 - 0.35 * dot(uv * 0.9, uv * 0.9);
+  col = pow(max(col, 0.0), vec3(0.4545));
+  col += (hash12(gl_FragCoord.xy + fract(uTime) * 71.0) - 0.5) * (2.0 / 255.0);
+  gl_FragColor = vec4(col, 1.0);
+}
+</script>
+
+<script>
+(function(){
+  var cv = document.getElementById('cv');
+  var gl = cv.getContext('webgl', {antialias:false, alpha:false, powerPreference:'high-performance'});
+  if(!gl){ document.getElementById('err').style.display = 'flex'; return; }
+  function sh(type, src){
+    var s = gl.createShader(type); gl.shaderSource(s, src); gl.compileShader(s);
+    if(!gl.getShaderParameter(s, gl.COMPILE_STATUS)){ console.error(gl.getShaderInfoLog(s)); }
+    return s;
+  }
+  var vsSrc = 'attribute vec2 a;void main(){gl_Position=vec4(a,0.,1.);}';
+  var pr = gl.createProgram();
+  gl.attachShader(pr, sh(gl.VERTEX_SHADER, vsSrc));
+  gl.attachShader(pr, sh(gl.FRAGMENT_SHADER, document.getElementById('fs').textContent));
+  gl.linkProgram(pr);
+  if(!gl.getProgramParameter(pr, gl.LINK_STATUS)){ console.error(gl.getProgramInfoLog(pr)); document.getElementById('err').style.display = 'flex'; return; }
+  gl.useProgram(pr);
+  var buf = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, buf);
+  gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1,-1, 3,-1, -1,3]), gl.STATIC_DRAW);
+  var loc = gl.getAttribLocation(pr, 'a'); gl.enableVertexAttribArray(loc); gl.vertexAttribPointer(loc, 2, gl.FLOAT, false, 0, 0);
+  var U = {}; ['uRes','uTime','uPos','uHead','uLook','uZen','uHor','uSunC','uSunDir','uLight','uAmb','uStars'].forEach(function(n){ U[n] = gl.getUniformLocation(pr, n); });
+
+  // ---- 色板：晨 / 午 / 暮 / 夜，缓慢轮换 ----
+  var PAL = [
+    {zen:[.34,.44,.68], hor:[.98,.74,.66], sun:[1.0,.62,.40], el:.13, light:.85, amb:1.0, stars:0},   // 晨
+    {zen:[.26,.50,.84], hor:[.78,.86,.94], sun:[1.0,.95,.85], el:.52, light:1.0,  amb:1.05, stars:0}, // 午
+    {zen:[.20,.20,.44], hor:[.96,.52,.40], sun:[1.0,.45,.25], el:.08, light:.80, amb:.95, stars:0},   // 暮
+    {zen:[.004,.008,.03], hor:[.03,.05,.12], sun:[.45,.56,.9], el:.34, light:.22, amb:.7, stars:1}    // 夜
+  ];
+  var PHASE_SEC = 75;
+  function sm(x){ return x*x*(3-2*x); }
+  function lerp(a,b,t){ return a+(b-a)*t; }
+  function lerpv(a,b,t){ return [lerp(a[0],b[0],t), lerp(a[1],b[1],t), lerp(a[2],b[2],t)]; }
+  function palette(ph){
+    ph = ((ph % 4) + 4) % 4;
+    var i = Math.floor(ph), f = sm(Math.min(1, Math.max(0, (ph - i - 0.25) / 0.75)));
+    var A = PAL[i], B = PAL[(i+1)%4];
+    return {zen:lerpv(A.zen,B.zen,f), hor:lerpv(A.hor,B.hor,f), sun:lerpv(A.sun,B.sun,f),
+            el:lerp(A.el,B.el,f), light:lerp(A.light,B.light,f), amb:lerp(A.amb,B.amb,f), stars:lerp(A.stars,B.stars,f)};
+  }
+
+  // ---- 状态 ----
+  var seedMatch = /[#&]s=(\d+)/.exec(location.hash);
+  var seed = seedMatch ? parseInt(seedMatch[1], 10) : Math.floor(Math.random() * 900);
+  function r01(n){ var x = Math.sin(n * 127.1 + 311.7) * 43758.5453; return x - Math.floor(x); }
+  var pos = [100 + r01(seed) * 400, 100 + r01(seed + 1) * 400];
+  var head = (r01(seed + 2) - 0.5) * 2;
+  var steer = 0, speed = 0.22;
+  var phase = 0.35 + (seedMatch ? r01(seed + 3) * 4 : Math.random() * 4);
+  var look = [0, 0], lookT = [0, 0];
+  var T0 = performance.now(), simT = 0;
+
+  // ---- 分辨率自适应 ----
+  var q = 0.5, base = Math.min(window.devicePixelRatio || 1, 2), W = 0, H = 0;
+  function resize(){
+    var w = Math.max(2, Math.round(innerWidth * base * q)), h = Math.max(2, Math.round(innerHeight * base * q));
+    if(w !== W || h !== H){ W = cv.width = w; H = cv.height = h; gl.viewport(0, 0, W, H); }
+  }
+  addEventListener('resize', resize);
+
+  // ---- 输入：倾斜 / 拖动 / 鼠标 ----
+  var tiltOn = false, tiltWanted = true, tiltSeen = false, ref = null, tiltRaw = null;
+  var bTilt = document.getElementById('bTilt'), bCal = document.getElementById('bCal');
+  function angle(){ return (screen.orientation && typeof screen.orientation.angle === 'number') ? screen.orientation.angle : (window.orientation || 0); }
+  function onOri(e){
+    if(e.beta == null || e.gamma == null) return;
+    tiltSeen = true;
+    var a = ((angle() % 360) + 360) % 360, r;
+    if(a === 90) r = [e.beta, -e.gamma];
+    else if(a === 270) r = [-e.beta, e.gamma];
+    else r = [e.gamma, e.beta];
+    tiltRaw = r;
+    if(!ref) ref = r.slice();
+  }
+  function clamp(x, a, b){ return Math.max(a, Math.min(b, x)); }
+  function enableTilt(){
+    if(tiltOn) return; tiltOn = true;
+    addEventListener('deviceorientation', onOri);
+    bTilt.style.display = bCal.style.display = '';
+  }
+  function askTilt(){
+    if(typeof DeviceOrientationEvent !== 'undefined' && typeof DeviceOrientationEvent.requestPermission === 'function'){
+      return DeviceOrientationEvent.requestPermission().then(function(s){ if(s === 'granted') enableTilt(); return s; }).catch(function(){ return 'error'; });
+    }
+    if('DeviceOrientationEvent' in window){ enableTilt(); }
+    return Promise.resolve('n/a');
+  }
+  bTilt.onclick = function(){ tiltWanted = !tiltWanted; bTilt.textContent = '倾斜 ' + (tiltWanted ? '开' : '关'); bTilt.classList.toggle('off', !tiltWanted); if(tiltWanted) ref = tiltRaw ? tiltRaw.slice() : null; };
+  bCal.onclick = function(){ if(tiltRaw){ ref = tiltRaw.slice(); say('已归中'); } };
+
+  var drag = null, mouse = null;
+  addEventListener('pointerdown', function(e){
+    if(e.target.closest('.ui') || e.target.id === 'go') return;
+    drag = {x:e.clientX, y:e.clientY, lx:lookT[0], ly:lookT[1]}; wake();
+  });
+  addEventListener('pointermove', function(e){
+    wake();
+    if(drag){
+      lookT[0] = clamp(drag.lx + (e.clientX - drag.x) / innerWidth * 1.8, -0.9, 0.9);
+      lookT[1] = clamp(drag.ly - (e.clientY - drag.y) / innerHeight * 1.0, -0.45, 0.5);
+    } else if(e.pointerType === 'mouse'){
+      mouse = [(e.clientX / innerWidth - 0.5), (0.5 - e.clientY / innerHeight)];
+    }
+  });
+  function endDrag(){ drag = null; lookT[0] = lookT[1] = 0; }
+  addEventListener('pointerup', endDrag); addEventListener('pointercancel', endDrag);
+
+  // ---- UI：自动淡出 ----
+  var ui = document.getElementById('ui'), hint = document.getElementById('hint'), idleT = 0, hintTimer = 0;
+  function wake(){ ui.classList.remove('hide'); idleT = 0; }
+  function say(t, ms){ hint.textContent = t; hint.classList.add('show'); clearTimeout(hintTimer); hintTimer = setTimeout(function(){ hint.classList.remove('show'); }, ms || 3500); }
+
+  var started = false, startEl = document.getElementById('start');
+  document.getElementById('go').addEventListener('click', function(){
+    if(started) return; started = true;
+    startEl.classList.add('gone');
+    askTilt().then(function(s){
+      if(s === 'denied') say('未授权倾斜：可以用手指拖动环顾', 5000);
+      else if(tiltOn) { say('倾斜手机，环顾四周', 5000); setTimeout(function(){ if(!tiltSeen){ tiltOn = false; removeEventListener('deviceorientation', onOri); bTilt.style.display = bCal.style.display = 'none'; say('此设备没有倾斜传感器：用鼠标或手指拖动环顾', 5000); } }, 1500); }
+      else say('用手指拖动（或移动鼠标）环顾四周', 5000);
+    });
+    try { if(navigator.wakeLock) navigator.wakeLock.request('screen').catch(function(){}); } catch(e){}
+    T0 = performance.now(); last = T0;
+  });
+  document.addEventListener('visibilitychange', function(){
+    if(!document.hidden){ last = performance.now(); try { if(started && navigator.wakeLock) navigator.wakeLock.request('screen').catch(function(){}); } catch(e){} }
+  });
+
+  // ---- 主循环 ----
+  var last = performance.now(), acc = 0, nfr = 0;
+  function frame(now){
+    requestAnimationFrame(frame);
+    if(document.hidden) return;
+    var dt = Math.min(0.05, (now - last) / 1000); last = now;
+    if(!started) dt *= 0.4;   // 开始前的背景也在缓缓流动
+    simT += dt;
+
+    // 自适应分辨率
+    acc += dt; nfr++;
+    if(nfr >= 40){
+      var avg = acc / nfr; acc = 0; nfr = 0;
+      if(avg > 0.026 && q > 0.28){ q = Math.max(0.28, q * 0.88); resize(); }
+      else if(avg < 0.0185 && q < 0.85){ q = Math.min(0.85, q * 1.06); resize(); }
+    }
+
+    // 目标视角
+    var tx = lookT[0], ty = lookT[1];
+    if(tiltOn && tiltWanted && tiltRaw && ref && !drag){
+      var k = Math.PI / 180;
+      tx = clamp((tiltRaw[0] - ref[0]) * k * 1.0, -0.8, 0.8);
+      ty = clamp((tiltRaw[1] - ref[1]) * k * 0.8, -0.45, 0.5);
+    } else if(mouse && !drag){
+      tx = mouse[0] * 1.2; ty = mouse[1] * 0.6;
+    }
+    var s = 1 - Math.exp(-dt * 4);
+    look[0] += (tx - look[0]) * s; look[1] += (ty - look[1]) * s;
+
+    // 航向：自动缓缓蜿蜒 + 你的倾斜带来的转向
+    steer += look[0] * 0.10 * dt;
+    var auto = 0.35 * Math.sin(simT * 0.041) + 0.22 * Math.sin(simT * 0.0173 + 1.3);
+    head = steer + auto;
+    pos[0] += Math.sin(head) * speed * dt;
+    pos[1] += Math.cos(head) * speed * dt;
+
+    phase += dt / PHASE_SEC;
+    var P = palette(phase);
+    var az = 0.5 + phase * 0.05, el = P.el, ce = Math.cos(el);
+    var sd = [Math.sin(az) * ce, Math.sin(el), Math.cos(az) * ce];
+
+    resize();
+    gl.uniform2f(U.uRes, W, H);
+    gl.uniform1f(U.uTime, simT % 3600);
+    gl.uniform2f(U.uPos, pos[0], pos[1]);
+    gl.uniform1f(U.uHead, head);
+    gl.uniform2f(U.uLook, look[0], look[1]);
+    gl.uniform3fv(U.uZen, P.zen); gl.uniform3fv(U.uHor, P.hor); gl.uniform3fv(U.uSunC, P.sun);
+    gl.uniform3fv(U.uSunDir, sd);
+    gl.uniform1f(U.uLight, P.light); gl.uniform1f(U.uAmb, P.amb); gl.uniform1f(U.uStars, P.stars);
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+
+    idleT += dt;
+    if(started && idleT > 5) ui.classList.add('hide');
+  }
+  resize();
+  requestAnimationFrame(frame);
+  window.__mist = {setPhase:function(p){ phase = p; }, q:function(){ return q; }};
+})();
+</script>
+</body>
+</html>
