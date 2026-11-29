@@ -116,10 +116,29 @@ vec3 sky(vec3 rd, vec3 L, vec3 fogCol){
   float sd = max(dot(rd, L), 0.0);
   c += uSunC * (pow(sd, 6.0) * 0.22 + pow(sd, 60.0) * 0.35 + pow(sd, 1500.0) * 3.0) * (0.35 + 0.65 * uLight);
   if(uStars > 0.01 && rd.y > 0.02){
-    vec2 sp = rd.xz / (rd.y + 0.25) * 55.0;
-    float s = hash12(floor(sp));
-    float tw = 0.6 + 0.4 * sin(uTime * 2.0 + s * 60.0);
-    c += vec3(0.8, 0.85, 1.0) * step(0.9965, s) * tw * uStars * smoothstep(0.02, 0.25, rd.y);
+    // 以方位角/高度角分格，每格最多一颗星：圆点 + 亮星十字芒
+    const float CELL = 6.2831853 / 220.0;
+    vec2 g = vec2(atan(rd.x, rd.z), asin(clamp(rd.y, -1.0, 1.0))) / CELL;
+    vec2 id = floor(g);
+    float s = hash12(id);
+    if(s > 0.93){
+      vec2 ctr = vec2(0.25) + 0.5 * vec2(hash12(id + 7.1), hash12(id + 13.7));
+      vec2 d = (fract(g) - ctr) * CELL;
+      float pa = 1.0 / (uRes.y * 1.35);          // 一个像素对应的弧度
+      float mag = hash12(id + 3.3);              // 0..1，越大越亮
+      float r = pa * (1.3 + 1.2 * mag);
+      float dist = length(d);
+      float core = exp(-dist * dist / (r * r));
+      float cross = 0.0;
+      if(mag > 0.8){
+        float L = pa * (5.0 + 5.0 * mag);
+        cross = (exp(-abs(d.x) / (pa * 0.55)) * exp(-abs(d.y) / L)
+               + exp(-abs(d.y) / (pa * 0.55)) * exp(-abs(d.x) / L)) * 0.7;
+      }
+      float tw = 0.65 + 0.35 * sin(uTime * (1.5 + 2.0 * mag) + s * 90.0);
+      vec3 tint = mix(vec3(0.75, 0.85, 1.0), vec3(1.0, 0.92, 0.8), hash12(id + 5.5));
+      c += tint * (core * (1.6 + 2.6 * mag) + cross * 1.6) * tw * uStars * smoothstep(0.02, 0.2, rd.y);
+    }
   }
   return c;
 }
