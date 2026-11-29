@@ -37,6 +37,7 @@ canvas{position:fixed;inset:0;width:100%;height:100%;display:block}
   <span class="sp"></span>
   <button id="bTilt" style="display:none">倾斜 开</button>
   <button id="bCal" style="display:none">归中</button>
+  <button id="bInv" style="display:none">左右 反</button>
 </div>
 <div id="hint"></div>
 <div id="start">
@@ -278,7 +279,11 @@ void main(){
 
   // ---- 输入：倾斜 / 拖动 / 鼠标 ----
   var tiltOn = false, tiltWanted = true, tiltSeen = false, ref = null, tiltRaw = null;
-  var bTilt = document.getElementById('bTilt'), bCal = document.getElementById('bCal');
+  var bTilt = document.getElementById('bTilt'), bCal = document.getElementById('bCal'), bInv = document.getElementById('bInv');
+  var invX = true; try { if(localStorage.getItem('mistInvX') === '0') invX = false; } catch(e){}
+  function showInv(){ bInv.textContent = '左右 ' + (invX ? '反' : '正'); }
+  showInv();
+  bInv.onclick = function(){ invX = !invX; try { localStorage.setItem('mistInvX', invX ? '1' : '0'); } catch(e){} showInv(); };
   function angle(){ return (screen.orientation && typeof screen.orientation.angle === 'number') ? screen.orientation.angle : (window.orientation || 0); }
   function onOri(e){
     if(e.beta == null || e.gamma == null) return;
@@ -294,7 +299,7 @@ void main(){
   function enableTilt(){
     if(tiltOn) return; tiltOn = true;
     addEventListener('deviceorientation', onOri);
-    bTilt.style.display = bCal.style.display = '';
+    bTilt.style.display = bCal.style.display = bInv.style.display = '';
   }
   function askTilt(){
     if(typeof DeviceOrientationEvent !== 'undefined' && typeof DeviceOrientationEvent.requestPermission === 'function'){
@@ -334,7 +339,7 @@ void main(){
     startEl.classList.add('gone');
     askTilt().then(function(s){
       if(s === 'denied') say('未授权倾斜：可以用手指拖动环顾', 5000);
-      else if(tiltOn) { say('倾斜手机，环顾四周', 5000); setTimeout(function(){ if(!tiltSeen){ tiltOn = false; removeEventListener('deviceorientation', onOri); bTilt.style.display = bCal.style.display = 'none'; say('此设备没有倾斜传感器：用鼠标或手指拖动环顾', 5000); } }, 1500); }
+      else if(tiltOn) { say('倾斜手机，环顾四周', 5000); setTimeout(function(){ if(!tiltSeen){ tiltOn = false; removeEventListener('deviceorientation', onOri); bTilt.style.display = bCal.style.display = bInv.style.display = 'none'; say('此设备没有倾斜传感器：用鼠标或手指拖动环顾', 5000); } }, 1500); }
       else say('用手指拖动（或移动鼠标）环顾四周', 5000);
     });
     try { if(navigator.wakeLock) navigator.wakeLock.request('screen').catch(function(){}); } catch(e){}
@@ -365,7 +370,7 @@ void main(){
     var tx = lookT[0], ty = lookT[1];
     if(tiltOn && tiltWanted && tiltRaw && ref && !drag){
       var k = Math.PI / 180;
-      tx = clamp((tiltRaw[0] - ref[0]) * k * 1.0, -0.8, 0.8);
+      tx = clamp((tiltRaw[0] - ref[0]) * k * (invX ? -1.0 : 1.0), -0.8, 0.8);
       ty = clamp((tiltRaw[1] - ref[1]) * k * 0.8, -0.45, 0.5);
     } else if(mouse && !drag){
       tx = mouse[0] * 1.2; ty = mouse[1] * 0.6;
