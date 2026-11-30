@@ -305,10 +305,28 @@ function stepRain(dt){
   for(i=ripples.length-1;i>=0;i--){ripples[i].t+=dt;if(ripples[i].t>ripples[i].life)ripples.splice(i,1);}
   if(ripples.length>160)ripples.splice(0,ripples.length-160);
 }
+function drawClouds(){
+  var a=rainLv; if(a<.01)return;
+  var cell=.5,par=.55,t=performance.now()/1000*.004,off=pos*par+t;
+  var lo=Math.floor(off/cell)-1,hi=Math.ceil(off/cell+W/paperH/cell)+1;
+  var sky=ctx.createLinearGradient(0,paperTop,0,paperTop+paperH*.5);
+  sky.addColorStop(0,'rgba(58,62,68,'+(.42*a).toFixed(3)+')');sky.addColorStop(1,'rgba(58,62,68,0)');
+  ctx.fillStyle=sky;ctx.fillRect(0,paperTop,W,paperH*.5);
+  for(var id=lo;id<=hi;id++){
+    var R=mulberry(hash2(id,seed+555)),cx=(id*cell+R()*cell*.6-off)*paperH,cy=paperTop+paperH*(.07+R()*.13),sz=paperH*(.13+R()*.1),n=12+Math.floor(R()*7);
+    for(var k=0;k<n;k++){
+      var bx=cx+(R()-.5)*sz*3.1,by=cy+(R()-.5)*sz*.55,r=sz*(.5+R()*.65),al=(.2+R()*.2)*a;
+      var g=ctx.createRadialGradient(bx,by,0,bx,by,r);
+      g.addColorStop(0,'rgba(44,47,53,'+al.toFixed(3)+')');g.addColorStop(.6,'rgba(52,56,62,'+(al*.55).toFixed(3)+')');g.addColorStop(1,'rgba(60,64,70,0)');
+      ctx.fillStyle=g;ctx.fillRect(bx-r,by-r,r*2,r*2);
+    }
+  }
+}
 function drawRain(){
   if(!rainLv&&!drops.length&&!ripples.length)return;
   // 雨雾：整幅画面略压暗、略灰。
   ctx.fillStyle='rgba(70,76,80,'+(.13*rainLv).toFixed(3)+')';ctx.fillRect(0,paperTop,W,paperH);
+  drawClouds();
   ctx.lineCap='round';
   for(var i=0;i<ripples.length;i++){var r=ripples[i],k=r.t/r.life,x=(r.wx-pos)*paperH,y=paperTop+r.yf*paperH;
     if(x<-80||x>W+80)continue;
@@ -326,7 +344,7 @@ function title(){document.getElementById('cap').textContent='山水无尽 · 第
 function begin(){if(started)return;started=true;document.getElementById('start').classList.add('gone');wake();say('左右轻滑，停手后继续缓缓展卷');}
 document.getElementById('go').onclick=begin;
 document.getElementById('bPause').onclick=function(){paused=!paused;velocity=0;this.textContent=paused?'继续':'暂停';this.setAttribute('aria-pressed',String(paused));wake();};
-document.getElementById('bRain').onclick=function(){rainOn=!rainOn;this.textContent='雨 '+(rainOn?'开':'关');this.classList.toggle('on',rainOn);if(rainOn){rainT=Math.max(rainT,16);say('点一下画面，雨就落下来');}else{rainT=0;}wake();};
+document.getElementById('bRain').onclick=function(){rainOn=!rainOn;this.textContent='雨 '+(rainOn?'开':'关');this.classList.toggle('on',rainOn);if(rainOn){rainT=Math.max(rainT,8);say('点一下画面，雨就落下来');}else{rainT=0;}wake();};
 document.getElementById('bSpd').onclick=function(){speedIndex=(speedIndex+1)%3;this.textContent='速度 '+['慢','中','快'][speedIndex];wake();};
 document.getElementById('bNew').onclick=function(){seed=1+Math.floor(Math.random()*9999);pos=0;velocity=0;drops=[];ripples=[];cache.clear();location.hash='s='+seed;title();wake();say('已换一卷');};
 addEventListener('hashchange',function(){seed=readSeed();pos=0;velocity=0;cache.clear();title();draw();});
@@ -335,7 +353,7 @@ cv.addEventListener('pointermove',function(e){if(!drag||drag.id!==e.pointerId)re
 function release(e){if(drag&&drag.id===e.pointerId){
   var tap=drag.moved<8&&performance.now()-drag.t0<400;
   if(performance.now()-drag.time>100)velocity=0;drag=null;
-  if(tap&&rainOn&&e.clientY>paperTop&&e.clientY<paperTop+paperH){rainT=18;velocity=0;
+  if(tap&&rainOn&&e.clientY>paperTop&&e.clientY<paperTop+paperH){rainT=8;velocity=0;
     for(var i=0;i<22;i++){var x=e.clientX+(Math.random()-.5)*paperH*.5;spawnDrop(x);}
     if(e.clientY>paperTop+paperH*.74)addRipple(e.clientX,e.clientY,true);}
 }}
