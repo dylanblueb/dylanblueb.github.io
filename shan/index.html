@@ -15,6 +15,7 @@ canvas{position:fixed;inset:0;width:100%;height:100%;display:block}
 .ui a,.ui button{pointer-events:auto;color:#f3ecdc;text-decoration:none;font:inherit;font-size:13px;background:rgba(255,248,230,.10);white-space:nowrap;
   border:1px solid rgba(255,248,230,.22);border-radius:999px;padding:6px 12px;backdrop-filter:blur(8px);-webkit-backdrop-filter:blur(8px);cursor:pointer}
 .ui .sp{flex:1}
+.ui button.on{background:rgba(120,160,170,.35);border-color:rgba(190,225,230,.6)}
 #cap{position:fixed;left:0;right:0;text-align:center;font-size:12px;letter-spacing:.2em;color:rgba(239,231,214,.42);z-index:2;pointer-events:none;
   font-family:"Kaiti SC","STKaiti","KaiTi","Songti SC",serif}
 #start{position:fixed;inset:0;z-index:5;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px;text-align:center;padding:30px;
@@ -39,6 +40,7 @@ canvas{position:fixed;inset:0;width:100%;height:100%;display:block}
   <a href="/">← 实验室</a>
   <span class="sp"></span>
   <button id="bPause">暂停</button>
+  <button id="bRain">雨 关</button>
   <button id="bSpd">速度 中</button>
   <button id="bNew">换一卷</button>
 </div>
@@ -213,6 +215,7 @@ function mountain(g,x,base,w,h,R,distant){
   }
 }
 var TILE=1.5, cache=new Map(), tex=null, W=0,H=0,dpr=1, paperTop=0,paperH=0;
+var rainOn=false,rainT=0,rainLv=0,drops=[],ripples=[],tapX=0.5,seq=0;
 var pos=0,started=false,paused=false,spd=1,drag=null,velocity=0,last=performance.now(),idle=0;
 var speeds=[.012,.028,.055],speedIndex=1, ui=document.getElementById('ui');
 function makeTile(n){
@@ -275,6 +278,7 @@ function draw(){
     ctx.drawImage(tile,0,0,tile.width,tile.height,left,paperTop,TILE*paperH+.25,paperH);
   }
   for(var key of cache.keys())if(key<first-2||key>end+2)cache.delete(key);
+  drawRain();
   ctx.globalAlpha=.7;ctx.fillStyle=ctx.createPattern(tex,'repeat');ctx.fillRect(0,paperTop,W,paperH);ctx.globalAlpha=1;
   // 随卷轴移动的题签与朱印。
   var tx=(.09-pos)*paperH;
@@ -288,6 +292,33 @@ function draw(){
   ctx.fillStyle='#a38d62';ctx.fillRect(0,paperTop-3,W,2);ctx.fillRect(0,paperTop+paperH+1,W,2);
   var edge=ctx.createLinearGradient(0,paperTop,0,paperTop+paperH);edge.addColorStop(0,'rgba(93,65,25,.2)');edge.addColorStop(.035,'rgba(93,65,25,0)');edge.addColorStop(.965,'rgba(93,65,25,0)');edge.addColorStop(1,'rgba(93,65,25,.18)');ctx.fillStyle=edge;ctx.fillRect(0,paperTop,W,paperH);
 }
+function waterY(){return paperTop+paperH*(.77+Math.random()*.2);}
+function spawnDrop(x,ty){drops.push({x:x,y:paperTop-8,ty:ty||waterY(),v:paperH*(1.5+Math.random()*.7)});}
+function addRipple(x,y,big){ripples.push({wx:x/paperH+pos,yf:(y-paperTop)/paperH,t:0,life:big?2.2:1.5,r:paperH*(big?.05:.028)*(.6+(y-paperTop)/paperH*.6)});}
+function stepRain(dt){
+  rainT=Math.max(0,rainT-dt);
+  var target=rainOn&&rainT>0?1:0;rainLv+=(target-rainLv)*(1-Math.exp(-dt*(target?2.2:1.1)));
+  if(rainLv<.01&&!target)rainLv=0;
+  if(rainLv>0){var n=rainLv*(W/390)*(70+0*1)*dt+Math.random();for(var i=0;i<Math.floor(n);i++){spawnDrop(Math.random()*W*1.1-W*.05);}}
+  for(var i=drops.length-1;i>=0;i--){var d=drops[i];d.y+=d.v*dt;d.x-=d.v*dt*.12;
+    if(d.y>=d.ty){addRipple(d.x,d.ty,false);drops.splice(i,1);}}
+  for(i=ripples.length-1;i>=0;i--){ripples[i].t+=dt;if(ripples[i].t>ripples[i].life)ripples.splice(i,1);}
+  if(ripples.length>160)ripples.splice(0,ripples.length-160);
+}
+function drawRain(){
+  if(!rainLv&&!drops.length&&!ripples.length)return;
+  // 雨雾：整幅画面略压暗、略灰。
+  ctx.fillStyle='rgba(70,76,80,'+(.13*rainLv).toFixed(3)+')';ctx.fillRect(0,paperTop,W,paperH);
+  ctx.lineCap='round';
+  for(var i=0;i<ripples.length;i++){var r=ripples[i],k=r.t/r.life,x=(r.wx-pos)*paperH,y=paperTop+r.yf*paperH;
+    if(x<-80||x>W+80)continue;
+    for(var j=0;j<2;j++){var kk=k-j*.18;if(kk<=0)continue;var rx=r.r*(.25+kk*2.2);
+      ctx.strokeStyle='rgba(38,44,46,'+(.5*(1-kk)*(1-kk)).toFixed(3)+')';ctx.lineWidth=Math.max(.7,paperH*.0022*(1-kk));
+      ctx.beginPath();ctx.ellipse(x,y,rx,rx*.28,0,0,PI*2);ctx.stroke();}}
+  ctx.strokeStyle='rgba(45,52,56,.38)';ctx.lineWidth=1;ctx.beginPath();
+  for(i=0;i<drops.length;i++){var d=drops[i];ctx.moveTo(d.x,d.y);ctx.lineTo(d.x+paperH*.012,d.y-paperH*.065);}
+  ctx.stroke();
+}
 function wake(){idle=0;ui.classList.remove('hide');}
 var hintTimer;
 function say(t){var el=document.getElementById('hint');el.textContent=t;el.classList.add('show');clearTimeout(hintTimer);hintTimer=setTimeout(function(){el.classList.remove('show');},4000);}
@@ -295,12 +326,19 @@ function title(){document.getElementById('cap').textContent='山水无尽 · 第
 function begin(){if(started)return;started=true;document.getElementById('start').classList.add('gone');wake();say('左右轻滑，停手后继续缓缓展卷');}
 document.getElementById('go').onclick=begin;
 document.getElementById('bPause').onclick=function(){paused=!paused;velocity=0;this.textContent=paused?'继续':'暂停';this.setAttribute('aria-pressed',String(paused));wake();};
+document.getElementById('bRain').onclick=function(){rainOn=!rainOn;this.textContent='雨 '+(rainOn?'开':'关');this.classList.toggle('on',rainOn);if(rainOn){rainT=Math.max(rainT,16);say('点一下画面，雨就落下来');}else{rainT=0;}wake();};
 document.getElementById('bSpd').onclick=function(){speedIndex=(speedIndex+1)%3;this.textContent='速度 '+['慢','中','快'][speedIndex];wake();};
-document.getElementById('bNew').onclick=function(){seed=1+Math.floor(Math.random()*9999);pos=0;velocity=0;cache.clear();location.hash='s='+seed;title();wake();say('已换一卷');};
+document.getElementById('bNew').onclick=function(){seed=1+Math.floor(Math.random()*9999);pos=0;velocity=0;drops=[];ripples=[];cache.clear();location.hash='s='+seed;title();wake();say('已换一卷');};
 addEventListener('hashchange',function(){seed=readSeed();pos=0;velocity=0;cache.clear();title();draw();});
-cv.addEventListener('pointerdown',function(e){if(!started)return;cv.setPointerCapture(e.pointerId);drag={id:e.pointerId,x:e.clientX,time:performance.now()};velocity=0;wake();});
-cv.addEventListener('pointermove',function(e){if(!drag||drag.id!==e.pointerId)return;var now=performance.now(),dx=(drag.x-e.clientX)/paperH;pos+=dx;velocity=clamp(dx/Math.max(.008,(now-drag.time)/1000),-1.6,1.6);drag.x=e.clientX;drag.time=now;wake();});
-function release(e){if(drag&&drag.id===e.pointerId){if(performance.now()-drag.time>100)velocity=0;drag=null;}}
+cv.addEventListener('pointerdown',function(e){if(!started)return;cv.setPointerCapture(e.pointerId);drag={id:e.pointerId,x:e.clientX,time:performance.now(),t0:performance.now(),moved:0};velocity=0;wake();});
+cv.addEventListener('pointermove',function(e){if(!drag||drag.id!==e.pointerId)return;var now=performance.now(),dx=(drag.x-e.clientX)/paperH;drag.moved+=Math.abs(e.clientX-drag.x);pos+=dx;velocity=clamp(dx/Math.max(.008,(now-drag.time)/1000),-1.6,1.6);drag.x=e.clientX;drag.time=now;wake();});
+function release(e){if(drag&&drag.id===e.pointerId){
+  var tap=drag.moved<8&&performance.now()-drag.t0<400;
+  if(performance.now()-drag.time>100)velocity=0;drag=null;
+  if(tap&&rainOn&&e.clientY>paperTop&&e.clientY<paperTop+paperH){rainT=18;velocity=0;
+    for(var i=0;i<22;i++){var x=e.clientX+(Math.random()-.5)*paperH*.5;spawnDrop(x);}
+    if(e.clientY>paperTop+paperH*.74)addRipple(e.clientX,e.clientY,true);}
+}}
 cv.addEventListener('pointerup',release);cv.addEventListener('pointercancel',function(){drag=null;velocity=0;});
 addEventListener('pointerdown',wake);addEventListener('mousemove',wake);
 addEventListener('wheel',function(e){if(!started||e.target.closest('.ui'))return;e.preventDefault();pos+=(Math.abs(e.deltaX)>Math.abs(e.deltaY)?e.deltaX:e.deltaY)/paperH;velocity=0;wake();},{passive:false});
@@ -308,8 +346,8 @@ addEventListener('keydown',function(e){if(e.target.tagName==='BUTTON'||e.target.
 addEventListener('resize',resize);document.addEventListener('visibilitychange',function(){last=performance.now();});
 function frame(now){requestAnimationFrame(frame);if(document.hidden)return;var dt=Math.min(.05,(now-last)/1000);last=now;
   if(started&&!drag){if(!paused)pos+=speeds[speedIndex]*dt;pos+=velocity*dt;velocity*=Math.exp(-dt*3.5);if(Math.abs(velocity)<.0001)velocity=0;}
-  idle+=dt;if(started&&idle>5)ui.classList.add('hide');
-  if(!paused||drag||Math.abs(velocity)>.0001||idle<.2)draw();
+  stepRain(dt);idle+=dt;if(started&&idle>5)ui.classList.add('hide');
+  if(!paused||drag||Math.abs(velocity)>.0001||idle<.2||rainLv||drops.length||ripples.length)draw();
 }
 paperTexture();title();resize();requestAnimationFrame(frame);
 window.__shan={state:function(){return {seed:seed,pos:pos,tiles:cache.size,paused:paused,paperH:paperH};},jump:function(x){pos=x;draw();}};
