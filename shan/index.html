@@ -307,20 +307,26 @@ function stepRain(dt){
 }
 function drawClouds(){
   var a=rainLv; if(a<.01)return;
-  var cell=.5,par=.55,t=performance.now()/1000*.004,off=pos*par+t;
-  var lo=Math.floor(off/cell)-1,hi=Math.ceil(off/cell+W/paperH/cell)+1;
-  var sky=ctx.createLinearGradient(0,paperTop,0,paperTop+paperH*.5);
-  sky.addColorStop(0,'rgba(58,62,68,'+(.42*a).toFixed(3)+')');sky.addColorStop(1,'rgba(58,62,68,0)');
-  ctx.fillStyle=sky;ctx.fillRect(0,paperTop,W,paperH*.5);
+  var cell=.52,off=pos*.55+performance.now()/1000*.004;
+  var lo=Math.floor(off/cell)-1,hi=Math.ceil((off+W/paperH)/cell)+1;
+  // 横向铺展的薄云：椭圆晕染，纵轴仅为横轴的 12%。
+  ctx.save();
+  ctx.beginPath();ctx.rect(0,paperTop,W,paperH*.085);ctx.clip();
   for(var id=lo;id<=hi;id++){
-    var R=mulberry(hash2(id,seed+555)),cx=(id*cell+R()*cell*.6-off)*paperH,cy=paperTop+paperH*(.07+R()*.13),sz=paperH*(.13+R()*.1),n=12+Math.floor(R()*7);
-    for(var k=0;k<n;k++){
-      var bx=cx+(R()-.5)*sz*3.1,by=cy+(R()-.5)*sz*.55,r=sz*(.5+R()*.65),al=(.2+R()*.2)*a;
-      var g=ctx.createRadialGradient(bx,by,0,bx,by,r);
-      g.addColorStop(0,'rgba(44,47,53,'+al.toFixed(3)+')');g.addColorStop(.6,'rgba(52,56,62,'+(al*.55).toFixed(3)+')');g.addColorStop(1,'rgba(60,64,70,0)');
-      ctx.fillStyle=g;ctx.fillRect(bx-r,by-r,r*2,r*2);
+    var R=mulberry(hash2(id,seed+555));
+    var cx=(id*cell+R()*.16-off)*paperH,cy=paperTop+paperH*(.012+R()*.014);
+    for(var k=0;k<5;k++){
+      var bx=cx+(R()-.5)*paperH*.42,by=cy+(R()-.5)*paperH*.009;
+      var rx=paperH*(.17+R()*.13),ry=rx*.12,al=(.055+R()*.045)*a;
+      ctx.save();ctx.translate(bx,by);ctx.scale(rx,ry);
+      var g=ctx.createRadialGradient(0,0,0,0,0,1);
+      g.addColorStop(0,'rgba(90,94,98,'+al.toFixed(3)+')');
+      g.addColorStop(.55,'rgba(96,100,104,'+(al*.6).toFixed(3)+')');
+      g.addColorStop(1,'rgba(100,104,108,0)');
+      ctx.fillStyle=g;ctx.fillRect(-1,-1,2,2);ctx.restore();
     }
   }
+  ctx.restore();
 }
 function drawRain(){
   if(!rainLv&&!drops.length&&!ripples.length)return;
