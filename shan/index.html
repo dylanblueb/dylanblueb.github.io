@@ -1,0 +1,320 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
+<meta name="theme-color" content="#1b1814">
+<title>山水 · 无尽长卷</title>
+<style>
+*{box-sizing:border-box;margin:0;padding:0;-webkit-tap-highlight-color:transparent}
+html,body{height:100%;background:#1b1814;color:#efe7d6;overflow:hidden;overscroll-behavior:none;
+  font-family:-apple-system,"PingFang SC","Helvetica Neue",Arial,sans-serif;touch-action:none;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none}
+canvas{position:fixed;inset:0;width:100%;height:100%;display:block}
+.ui{position:fixed;left:0;right:0;top:0;display:flex;gap:8px;align-items:center;padding:calc(env(safe-area-inset-top) + 12px) 14px 0;z-index:3;transition:opacity 1.2s;pointer-events:none}
+.ui.hide{opacity:0}
+.ui a,.ui button{pointer-events:auto;color:#f3ecdc;text-decoration:none;font:inherit;font-size:13px;background:rgba(255,248,230,.10);white-space:nowrap;
+  border:1px solid rgba(255,248,230,.22);border-radius:999px;padding:6px 12px;backdrop-filter:blur(8px);-webkit-backdrop-filter:blur(8px);cursor:pointer}
+.ui .sp{flex:1}
+#cap{position:fixed;left:0;right:0;text-align:center;font-size:12px;letter-spacing:.2em;color:rgba(239,231,214,.42);z-index:2;pointer-events:none;
+  font-family:"Kaiti SC","STKaiti","KaiTi","Songti SC",serif}
+#start{position:fixed;inset:0;z-index:5;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px;text-align:center;padding:30px;
+  background:radial-gradient(ellipse at 50% 50%,rgba(27,24,20,.25),rgba(14,12,10,.86) 75%);transition:opacity 1.4s}
+#start.gone{opacity:0;pointer-events:none}
+#start h1{font-weight:300;font-size:2.5rem;letter-spacing:.5em;padding-left:.5em;font-family:"Kaiti SC","STKaiti","KaiTi","Songti SC",serif;
+  text-shadow:0 2px 18px rgba(0,0,0,.7)}
+#start p{font-size:.95rem;line-height:1.95;color:#ddd3bf;text-shadow:0 1px 10px rgba(0,0,0,.8)}
+#start small{font-size:.75rem;color:#a39a88;line-height:1.7;margin-top:6px}
+#start small a{color:#c9bfa8}
+#go{pointer-events:auto;margin-top:8px;font:inherit;font-size:1.05rem;letter-spacing:.5em;padding:12px 30px 12px 38px;border-radius:999px;color:#fff;cursor:pointer;
+  background:rgba(160,40,30,.55);border:1px solid rgba(255,220,200,.45)}
+#go:active{background:rgba(160,40,30,.8)}
+#hint{position:fixed;left:0;right:0;bottom:calc(env(safe-area-inset-bottom) + 22px);text-align:center;font-size:13px;letter-spacing:.12em;color:rgba(255,248,232,.78);
+  z-index:3;opacity:0;transition:opacity 1.5s;pointer-events:none;text-shadow:0 1px 8px rgba(0,0,0,.6)}
+#hint.show{opacity:1}
+</style>
+</head>
+<body>
+<canvas id="cv"></canvas>
+<div class="ui" id="ui">
+  <a href="/">← 实验室</a>
+  <span class="sp"></span>
+  <button id="bPause">暂停</button>
+  <button id="bSpd">速度 中</button>
+  <button id="bNew">换一卷</button>
+</div>
+<div id="cap"></div>
+<div id="hint"></div>
+<div id="start">
+  <h1>山 水</h1>
+  <p>一幅永远画不完的长卷。<br>左右轻滑，或者什么都不做，<br>卷轴会自己慢慢展开。</p>
+  <button id="go">展 卷</button>
+  <small>程序化生成，每一卷都不同<br>灵感来自 Lingdong Huang 的开源项目 <a href="https://github.com/LingDong-/shan-shui-inf" target="_blank" rel="noopener">Shan, Shui*</a></small>
+</div>
+
+<script>
+(function(){
+'use strict';
+var cv = document.getElementById('cv'), ctx = cv.getContext('2d');
+var FONT = '"Ma Shan Zheng","Kaiti SC","STKaiti","KaiTi","BiauKai","Songti SC","STSong","Noto Serif SC","Source Han Serif SC",serif';
+var PAPER = '#e9dec4', PRGB = '233,222,196';
+var IK = 1;                                   // 当前墨色浓度倍率
+function INK(a){ return 'rgba(30,26,22,' + (a * IK).toFixed(3) + ')'; }
+function PAP(a){ return 'rgba(' + PRGB + ',' + a + ')'; }
+var PI = Math.PI;
+
+// ---------- 随机与噪声（全部可复现）----------
+function hash2(a, b){
+  var h = (Math.imul(a | 0, 374761393) + Math.imul(b | 0, 668265263)) | 0;
+  h = Math.imul(h ^ (h >>> 13), 1274126177);
+  return (h ^ (h >>> 16)) >>> 0;
+}
+function mulberry(a){
+  return function(){
+    a = (a + 0x6D2B79F5) | 0;
+    var t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+function rnd1(i, s){ return hash2(i, s) / 4294967296; }
+function vnoise(x, s){ var i = Math.floor(x), f = x - i, u = f * f * (3 - 2 * f); return rnd1(i, s) * (1 - u) + rnd1(i + 1, s) * u; }
+function fbm(x, s){ return vnoise(x, s) * 0.5 + vnoise(x * 2.03, s + 17) * 0.27 + vnoise(x * 4.1, s + 31) * 0.15 + vnoise(x * 8.3, s + 47) * 0.08; }
+function clamp(v, a, b){ return v < a ? a : v > b ? b : v; }
+function sstep(a, b, x){ var t = clamp((x - a) / (b - a), 0, 1); return t * t * (3 - 2 * t); }
+
+// ---------- 种子 ----------
+function readSeed(){ var m = /[#&]s=(\d+)/.exec(location.hash); return m ? parseInt(m[1], 10) : 1 + Math.floor(Math.random() * 999); }
+var seed = readSeed();
+function cn(n){
+  if(n > 9999) return String(n);
+  var d = '〇一二三四五六七八九', u = ['', '十', '百', '千'], s = '', str = String(n), zero = false;
+  for(var k = 0; k < str.length; k++){
+    var v = +str[k], p = str.length - 1 - k;
+    if(v === 0){ zero = true; continue; }
+    if(zero && s) s += '〇';
+    zero = false;
+    s += (v === 1 && p === 1 && k === 0 ? '' : d[v]) + u[p];
+  }
+  return s || '〇';
+}
+
+// ---------- 笔触工具（单位：1 = 画心高度）----------
+function pathPoly(g, pts){ g.beginPath(); g.moveTo(pts[0][0], pts[0][1]); for(var k = 1; k < pts.length; k++) g.lineTo(pts[k][0], pts[k][1]); }
+// 有粗细变化的毛笔线：taper 0 两头尖，1 起笔粗收笔细，2 不收
+function brush(g, pts, w, a, R, taper){
+  var n = pts.length; if(n < 2) return;
+  var L = [], Rt = [], s = R() * 100, k;
+  for(k = 0; k < n; k++){
+    var p = pts[k], q = pts[k < n - 1 ? k + 1 : k], o = pts[k > 0 ? k - 1 : k];
+    var dx = q[0] - o[0], dy = q[1] - o[1], d = Math.hypot(dx, dy) || 1; dx /= d; dy /= d;
+    var t = n > 1 ? k / (n - 1) : 0, tp;
+    if(taper === 1) tp = Math.pow(1 - t * 0.85, 0.8);
+    else if(taper === 2) tp = 1;
+    else tp = Math.pow(Math.max(0, Math.sin(PI * (0.04 + 0.92 * t))), 0.5);
+    var ww = w * tp * (0.55 + 0.9 * vnoise(t * 5 + s, 9));
+    L.push([p[0] - dy * ww, p[1] + dx * ww]); Rt.push([p[0] + dy * ww, p[1] - dx * ww]);
+  }
+  g.beginPath(); g.moveTo(L[0][0], L[0][1]);
+  for(k = 1; k < n; k++) g.lineTo(L[k][0], L[k][1]);
+  for(k = n - 1; k >= 0; k--) g.lineTo(Rt[k][0], Rt[k][1]);
+  g.closePath(); g.fillStyle = INK(a); g.fill();
+}
+// 断续的轮廓线
+function brokenBrush(g, pts, w, a, R, gap){
+  var k = 0, n = pts.length;
+  while(k < n - 1){
+    var len = 6 + Math.floor(R() * 34);
+    var seg = pts.slice(k, Math.min(n, k + len + 1));
+    if(seg.length > 2) brush(g, seg, w, a * (0.7 + R() * 0.4), R, 0);
+    k += len + (R() < gap ? 1 + Math.floor(R() * 4) : 0);
+  }
+}
+// 沿线向下晕染
+function washBelow(g, pts, depth, a, lw){
+  g.lineJoin = 'round'; g.lineWidth = lw;
+  for(var k = 0; k < 7; k++){
+    var off = depth * k / 7;
+    g.strokeStyle = INK(a * (1 - k / 7));
+    g.beginPath();
+    for(var j = 0; j < pts.length; j++){ var p = pts[j]; if(j) g.lineTo(p[0], p[1] + off); else g.moveTo(p[0], p[1] + off); }
+    g.stroke();
+  }
+}
+function dots(g, list, a){
+  g.fillStyle = INK(a); g.beginPath();
+  for(var k = 0; k < list.length; k++){ var d = list[k]; g.moveTo(d[0] + d[2], d[1]); g.ellipse(d[0], d[1], d[2], d[2] * 0.72, d[3] || 0, 0, PI * 2); }
+  g.fill();
+}
+// 原创 Canvas 实现，仅借鉴 Shan, Shui* 的无限手卷构想，不包含其源代码。
+function pine(g,x,y,size,R){
+  var pts=[[x,y],[x-size*.06,y-size*.4],[x+size*.04,y-size*.78],[x-size*.03,y-size]];
+  brush(g,pts,size*.018,.72,R,1);
+  for(var j=0;j<5;j++){
+    var yy=y-size*(.28+j*.14), span=size*(.38-j*.055), side=j%2?1:-1;
+    brush(g,[[x,yy+size*.08],[x+span*side*.6,yy],[x+span*side,yy-size*.035]],size*.009,.7,R,1);
+    var leaves=[];
+    for(var k=0;k<24;k++)leaves.push([x+span*side*(.25+R()*.9)+(R()-.5)*size*.09,yy+(R()-.5)*size*.13,size*(.007+R()*.018),R()*3]);
+    dots(g,leaves,.45);
+  }
+}
+function pavilion(g,x,y,s,R){
+  g.fillStyle=PAPER;g.fillRect(x-s*.36,y-s*.5,s*.72,s*.5);
+  for(var i=-1;i<=1;i+=2)brush(g,[[x+i*s*.3,y],[x+i*s*.3,y-s*.48]],s*.012,.7,R,2);
+  brush(g,[[x-s*.5,y-s*.42],[x-s*.29,y-s*.5],[x,y-s*.73],[x+s*.29,y-s*.5],[x+s*.5,y-s*.42]],s*.022,.85,R,0);
+  brush(g,[[x-s*.48,y-s*.42],[x,y-s*.37],[x+s*.48,y-s*.42]],s*.016,.8,R,0);
+  brush(g,[[x-s*.4,y],[x+s*.4,y]],s*.018,.75,R,2);
+}
+function boat(g,x,y,s,R){
+  brush(g,[[x-s*.5,y],[x-s*.32,y+s*.1],[x+s*.28,y+s*.1],[x+s*.52,y-s*.015]],s*.022,.8,R,0);
+  g.beginPath();g.ellipse(x-s*.08,y-s*.1,s*.23,s*.14,0,PI,PI*2);g.fillStyle=PAP(.85);g.fill();g.strokeStyle=INK(.5);g.lineWidth=.0012;g.stroke();
+  brush(g,[[x+s*.26,y],[x+s*.23,y-s*.19]],s*.015,.85,R,1);
+  dots(g,[[x+s*.23,y-s*.22,s*.026]],.85);
+  brush(g,[[x+s*.18,y-s*.13],[x+s*.66,y+s*.15]],s*.007,.7,R,2);
+}
+function mountain(g,x,base,w,h,R,distant){
+  var count=130, top=[], peaks=[], phase=R()*40;
+  for(var i=0;i<=count;i++){
+    var t=i/count, env=Math.pow(Math.sin(PI*t),.7);
+    var ht=h*env*(.52+.65*fbm(t*7+phase,Math.floor(phase*100)));
+    top.push([x+(t-.5)*w,base-ht]);
+  }
+  var poly=top.concat([[x+w*.5,base+.035],[x-w*.5,base+.035]]);
+  pathPoly(g,poly);g.closePath();
+  var grad=g.createLinearGradient(0,base-h,0,base+.035);
+  grad.addColorStop(0,distant?'#b6b4a4':'#b5b1a0');grad.addColorStop(.65,distant?'#d3cdb7':'#d0c6aa');grad.addColorStop(1,PAPER);
+  g.fillStyle=grad;g.fill();
+  g.save();g.clip();
+  // 薄墨积染，皴线顺着山势向山脚收束。
+  for(var k=0;k<(distant?30:100);k++){
+    var idx=3+Math.floor(R()*(count-6)), p=top[idx], len=(base-p[1])*(.3+R()*.65), pts=[];
+    var drift=(R()-.5)*w*.065;
+    for(var j=0;j<=16;j++){var u=j/16;pts.push([p[0]+drift*u+Math.sin(u*9+phase+k)*w*.003*u,p[1]+len*u]);}
+    if(!distant)washBelow(g,pts,.008,.012,.004+R()*.008);
+    brokenBrush(g,pts,(distant?.00035:.00065)+R()*.0006,distant?.12:.2,R,.45);
+  }
+  if(!distant){
+    var specks=[];
+    for(k=0;k<650;k++){
+      var t=R(), ix=Math.min(count-1,Math.floor(t*count)), yy=top[ix][1]+R()*(base-top[ix][1]);
+      specks.push([x+(t-.5)*w,yy,.0004+R()*.0018,R()*3]);
+    }
+    dots(g,specks,.1);
+  }
+  g.restore();
+  brokenBrush(g,top,distant?.0007:.0012,distant?.22:.48,R,.35);
+  // 山脚云气：用渐变而不是直线截断。
+  var mist=g.createLinearGradient(0,base-.045,0,base+.04);mist.addColorStop(0,PAP(0));mist.addColorStop(1,PAP(1));
+  g.fillStyle=mist;g.fillRect(x-w*.5-.004,base-.045,w+.008,.088);
+  if(!distant){
+    for(k=0;k<5;k++){
+      var ix=20+Math.floor(R()*90), p=top[ix];
+      if(p[1]<base-.09)pine(g,p[0],p[1]+.006,.025+R()*.05,R);
+    }
+  }
+}
+var TILE=1.5, cache=new Map(), tex=null, W=0,H=0,dpr=1, paperTop=0,paperH=0;
+var pos=0,started=false,paused=false,spd=1,drag=null,velocity=0,last=performance.now(),idle=0;
+var speeds=[.012,.028,.055],speedIndex=1, ui=document.getElementById('ui');
+function makeTile(n){
+  var c=document.createElement('canvas'),rh=Math.min(1000,Math.max(600,Math.round(paperH*dpr)));
+  c.width=Math.ceil(TILE*rh);c.height=rh;
+  var g=c.getContext('2d');g.scale(rh,rh);g.fillStyle=PAPER;g.fillRect(0,0,TILE,1);
+  // 世界空间生成；相邻瓦片绘制相同的跨界对象，接缝处保持一致。
+  for(var layer=0;layer<3;layer++){
+    var cell=layer===0?.52:layer===1?.72:1.03, lo=Math.floor(n*TILE/cell)-2,hi=Math.ceil((n+1)*TILE/cell)+2;
+    for(var id=lo;id<=hi;id++){
+      var R=mulberry(hash2(id,seed+layer*100003)),xx=(id+.3+R()*.5)*cell-n*TILE;
+      if(R()<(layer===2?.34:.12))continue;
+      var base=layer===0?.52+R()*.07:layer===1?.65+R()*.06:.82+R()*.04;
+      var w=cell*(1.1+R()*.65),h=layer===0?.18+R()*.22:layer===1?.25+R()*.3:.25+R()*.38;
+      IK=layer===0?.32:layer===1?.65:1;
+      mountain(g,xx,base,w,h,R,layer===0);
+      if(layer===2){
+        if(R()<.42)pavilion(g,xx+w*.28,base-.025,.052,R);
+        for(var j=0;j<3;j++)pine(g,xx+w*(.24+j*.04),base-.012,.04+R()*.055,R);
+      }
+    }
+  }
+  IK=1;
+  var lo=Math.floor(n*TILE/.65)-1,hi=Math.ceil((n+1)*TILE/.65)+1;
+  for(var id=lo;id<=hi;id++){
+    var R=mulberry(hash2(id,seed+800009)),x=(id+.5)*.65-n*TILE;
+    for(var j=0;j<16;j++){
+      var yy=.72+R()*.24,xx=x+(R()-.5)*.65,len=.015+R()*.08;
+      brush(g,[[xx,yy],[xx+len*.5,yy-.001],[xx+len,yy]],.00035,.12,R,0);
+    }
+    if(R()<.23)boat(g,x,.86+R()*.06,.07+R()*.04,R);
+    if(R()<.3){
+      for(j=0;j<3;j++){
+        var bx=x+j*.023,by=.2+R()*.05;
+        brush(g,[[bx-.009,by-.003],[bx,by],[bx+.01,by-.005]],.00055,.4,R,0);
+      }
+    }
+  }
+  cache.set(n,c);return c;
+}
+function paperTexture(){
+  tex=document.createElement('canvas');tex.width=tex.height=192;var t=tex.getContext('2d'),im=t.createImageData(192,192),R=mulberry(65537);
+  for(var k=0;k<im.data.length;k+=4){var v=R();im.data[k]=v<.5?70:255;im.data[k+1]=v<.5?55:250;im.data[k+2]=v<.5?35:230;im.data[k+3]=Math.floor(R()*17);}
+  t.putImageData(im,0,0);
+}
+function resize(){
+  W=innerWidth;H=innerHeight;dpr=Math.min(devicePixelRatio||1,2);
+  cv.width=Math.round(W*dpr);cv.height=Math.round(H*dpr);
+  paperH=Math.min(H*.72,Math.max(H*.49,W*.43));paperTop=(H-paperH)/2;
+  document.getElementById('cap').style.top=(paperTop+paperH+20)+'px';cache.clear();draw();
+}
+function draw(){
+  ctx.setTransform(dpr,0,0,dpr,0,0);ctx.fillStyle='#1b1814';ctx.fillRect(0,0,W,H);
+  var bg=ctx.createRadialGradient(W*.5,H*.5,0,W*.5,H*.5,Math.max(W,H)*.7);bg.addColorStop(0,'#41382b');bg.addColorStop(1,'#161410');ctx.fillStyle=bg;ctx.fillRect(0,0,W,H);
+  ctx.shadowColor='rgba(0,0,0,.55)';ctx.shadowBlur=22;ctx.shadowOffsetY=7;ctx.fillStyle=PAPER;ctx.fillRect(0,paperTop,W,paperH);ctx.shadowBlur=0;ctx.shadowOffsetY=0;
+  ctx.save();ctx.beginPath();ctx.rect(0,paperTop,W,paperH);ctx.clip();
+  var first=Math.floor(pos/TILE),end=Math.floor((pos+W/paperH)/TILE);
+  for(var n=first;n<=end;n++){
+    var tile=cache.get(n)||makeTile(n),left=(n*TILE-pos)*paperH;
+    ctx.drawImage(tile,0,0,tile.width,tile.height,left,paperTop,TILE*paperH+.25,paperH);
+  }
+  for(var key of cache.keys())if(key<first-2||key>end+2)cache.delete(key);
+  ctx.globalAlpha=.7;ctx.fillStyle=ctx.createPattern(tex,'repeat');ctx.fillRect(0,paperTop,W,paperH);ctx.globalAlpha=1;
+  // 随卷轴移动的题签与朱印。
+  var tx=(.09-pos)*paperH;
+  if(tx>-100&&tx<W){
+    ctx.fillStyle=INK(.8);ctx.font=(paperH*.043)+'px '+FONT;ctx.textAlign='center';
+    '山水无尽'.split('').forEach(function(s,i){ctx.fillText(s,tx,paperTop+paperH*(.12+i*.055));});
+    ctx.fillStyle='#994739';ctx.fillRect(tx-paperH*.022,paperTop+paperH*.36,paperH*.044,paperH*.052);
+    ctx.fillStyle=PAPER;ctx.font=paperH*.026+'px '+FONT;ctx.fillText('山',tx,paperTop+paperH*.397);
+  }
+  ctx.restore();
+  ctx.fillStyle='#a38d62';ctx.fillRect(0,paperTop-3,W,2);ctx.fillRect(0,paperTop+paperH+1,W,2);
+  var edge=ctx.createLinearGradient(0,paperTop,0,paperTop+paperH);edge.addColorStop(0,'rgba(93,65,25,.2)');edge.addColorStop(.035,'rgba(93,65,25,0)');edge.addColorStop(.965,'rgba(93,65,25,0)');edge.addColorStop(1,'rgba(93,65,25,.18)');ctx.fillStyle=edge;ctx.fillRect(0,paperTop,W,paperH);
+}
+function wake(){idle=0;ui.classList.remove('hide');}
+var hintTimer;
+function say(t){var el=document.getElementById('hint');el.textContent=t;el.classList.add('show');clearTimeout(hintTimer);hintTimer=setTimeout(function(){el.classList.remove('show');},4000);}
+function title(){document.getElementById('cap').textContent='山水无尽 · 第'+cn(seed)+'卷';}
+function begin(){if(started)return;started=true;document.getElementById('start').classList.add('gone');wake();say('左右轻滑，停手后继续缓缓展卷');}
+document.getElementById('go').onclick=begin;
+document.getElementById('bPause').onclick=function(){paused=!paused;velocity=0;this.textContent=paused?'继续':'暂停';this.setAttribute('aria-pressed',String(paused));wake();};
+document.getElementById('bSpd').onclick=function(){speedIndex=(speedIndex+1)%3;this.textContent='速度 '+['慢','中','快'][speedIndex];wake();};
+document.getElementById('bNew').onclick=function(){seed=1+Math.floor(Math.random()*9999);pos=0;velocity=0;cache.clear();location.hash='s='+seed;title();wake();say('已换一卷');};
+addEventListener('hashchange',function(){seed=readSeed();pos=0;velocity=0;cache.clear();title();draw();});
+cv.addEventListener('pointerdown',function(e){if(!started)return;cv.setPointerCapture(e.pointerId);drag={id:e.pointerId,x:e.clientX,time:performance.now()};velocity=0;wake();});
+cv.addEventListener('pointermove',function(e){if(!drag||drag.id!==e.pointerId)return;var now=performance.now(),dx=(drag.x-e.clientX)/paperH;pos+=dx;velocity=clamp(dx/Math.max(.008,(now-drag.time)/1000),-1.6,1.6);drag.x=e.clientX;drag.time=now;wake();});
+function release(e){if(drag&&drag.id===e.pointerId){if(performance.now()-drag.time>100)velocity=0;drag=null;}}
+cv.addEventListener('pointerup',release);cv.addEventListener('pointercancel',function(){drag=null;velocity=0;});
+addEventListener('pointerdown',wake);addEventListener('mousemove',wake);
+addEventListener('wheel',function(e){if(!started||e.target.closest('.ui'))return;e.preventDefault();pos+=(Math.abs(e.deltaX)>Math.abs(e.deltaY)?e.deltaX:e.deltaY)/paperH;velocity=0;wake();},{passive:false});
+addEventListener('keydown',function(e){if(e.target.tagName==='BUTTON'||e.target.tagName==='A')return;if(e.key==='ArrowRight'||e.key==='ArrowLeft'){begin();pos+=(e.key==='ArrowRight'?1:-1)*.12;wake();e.preventDefault();}if(e.code==='Space'){if(!started)begin();else document.getElementById('bPause').click();e.preventDefault();}});
+addEventListener('resize',resize);document.addEventListener('visibilitychange',function(){last=performance.now();});
+function frame(now){requestAnimationFrame(frame);if(document.hidden)return;var dt=Math.min(.05,(now-last)/1000);last=now;
+  if(started&&!drag){if(!paused)pos+=speeds[speedIndex]*dt;pos+=velocity*dt;velocity*=Math.exp(-dt*3.5);if(Math.abs(velocity)<.0001)velocity=0;}
+  idle+=dt;if(started&&idle>5)ui.classList.add('hide');
+  if(!paused||drag||Math.abs(velocity)>.0001||idle<.2)draw();
+}
+paperTexture();title();resize();requestAnimationFrame(frame);
+window.__shan={state:function(){return {seed:seed,pos:pos,tiles:cache.size,paused:paused,paperH:paperH};},jump:function(x){pos=x;draw();}};
+
+})();
+</script>
+</body>
+</html>
