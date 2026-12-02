@@ -75,6 +75,7 @@ canvas#chart{width:100%;height:60px;background:#0d1015;border-radius:6px}
   <span class="grow"></span>
   <button id="bPlay">⏸ 暂停</button>
   <span class="stat">速度</span><input type="range" id="speed" min="1" max="40" value="8"><span class="stat" id="sSpeed">8 年/秒</span>
+  <button id="bFps" title="画面刷新率：自动＝操作时 60、静看时 30（F）">画面 自动</button>
   <button id="bWatch" title="镜头自动在热闹的城镇之间漂移（C）">🎬 观看</button>
   <button id="bHome" title="回到全景">🧭 全景</button>
   <button id="bDist" title="给每个街区染上自己的颜色（V）">🗺 分区</button>
@@ -1109,21 +1110,43 @@ if (typeof module !== 'undefined') module.exports = City;
     setTimeout(() => { if (!r3d && !window.City3D) $('msg').textContent = '3D 引擎加载失败（需要联网加载 three.js）。请检查网络后刷新。'; }, 12000);
 
     // ---------- 主循环 ----------
-    let panelT = 0;
+    // 刷新率：自动＝拖动/缩放时 60 帧，静看时 30 帧；也可固定 30 或 20 帧。
+    // 模拟每帧限时、3D 重建和阴影按实际耗时自动拉长间隔，后期城市大了也不卡。
+    const FPS_MODES = ['自动', '30', '20'];
+    let fpsMode = 0; try { const v = +localStorage.getItem('cityFps'); if (v >= 0 && v < 3) fpsMode = v; } catch (e) {}
+    function showFps() { $('bFps').textContent = '画面 ' + FPS_MODES[fpsMode]; }
+    showFps();
+    $('bFps').onclick = () => { fpsMode = (fpsMode + 1) % 3; try { localStorage.setItem('cityFps', fpsMode); } catch (e) {} showFps(); };
+    window.addEventListener('keydown', e => { if ((e.key === 'f' || e.key === 'F') && !/INPUT|TEXTAREA/.test(document.activeElement.tagName)) $('bFps').onclick(); });
+    let panelT = 0, lastFrame = 0, stepMs = 5;
+    function targetFps() {
+        if (fpsMode === 1) return 30;
+        if (fpsMode === 2) return 20;
+        if (r3d && (r3d.idleMs < 1500 || r3d.watching)) return 60;
+        return 30;
+    }
     function frame(now) {
-        const dt = Math.min(0.25, (now - last) / 1000); last = now;
+        requestAnimationFrame(frame);
+        if (now - lastFrame < 1000 / targetFps() - 3) return;
+        const dt = Math.min(0.25, (now - last) / 1000); last = now; lastFrame = now;
         if (playing && !digging) {
             acc += dt * speed;
+            // 每帧模拟限时约 10 ms；后期一年要算十几毫秒，算不完的顺延（实际速度会略低于设定）
+            const t0 = performance.now();
             let n = 0;
-            while (acc >= 1 && n < 10) { City.step(world); acc -= 1; n++; dirty = true; }
-            if (n === 10) acc = 0;
+            while (acc >= 1 && (n === 0 || performance.now() - t0 + stepMs < 10)) {
+                const a = performance.now(); City.step(world); stepMs = stepMs * 0.8 + (performance.now() - a) * 0.2;
+                acc -= 1; n++; dirty = true;
+            }
+            if (acc > 3) acc = 3;
         }
         if (r3d) {
-            if (dirty && now - last3d > 300) { r3d.update(); last3d = now; dirty = false; }
+            // 3D 重建间隔：至少 0.3 秒，重建越慢间隔越长（最多 1.5 秒）
+            const gap = Math.min(1500, Math.max(300, r3d.updateMs * 15));
+            if (dirty && now - last3d > gap) { r3d.update(); last3d = now; dirty = false; }
             r3d.render(now);
         }
-        if (now - panelT > 400) { panelT = now; refreshPanels(); }
-        requestAnimationFrame(frame);
+        if (now - panelT > (world.vertical ? 1000 : 500)) { panelT = now; refreshPanels(); }
     }
     // 调试/测试入口
     window.CityApp = { get world() { return world; }, get view() { return r3d; }, advance(n) { for (let k = 0; k < n; k++) City.step(world); dirty = true; refreshPanels(true); }, pause() { playing = false; $('bPlay').textContent = '▶ 继续'; } };
@@ -1863,6 +1886,7 @@ window.City3D = {
             ovTex.needsUpdate = true;
         }
         const perf = { lastUpdateMs: 0, chunksRebuilt: 0 };
+        let shadowPending = false, lastShadowT = 0;
         function refresh(force) {
             if (!world) return;
             const t0 = performance.now();
@@ -1873,7 +1897,7 @@ window.City3D = {
                 if (c.bD) { buildBuildings(c); c.bD = false; nb++; any = true; }
                 if (c.tD) { buildTrees(c); c.tD = false; any = true; }
             }
-            if (any) renderer.shadowMap.needsUpdate = true;
+            if (any) shadowPending = true;   // 阴影图很贵：建筑变化后不立即重画，由 render 节流
             const t2 = performance.now();
             uploadTex();
             perf.scan = t1 - t0; perf.build = t2 - t1; perf.tex = performance.now() - t2;
@@ -2196,6 +2220,8 @@ window.City3D = {
                 if (!DIR.on && now - CAM.lastInput > 30000 && !CAM.intro) CAM.tyaw += dt * 0.012;
                 const R = updateCamera(dt);
                 updateShadow(R);
+                if (shadowPending && now - lastShadowT > 1500) { renderer.shadowMap.needsUpdate = true; shadowPending = false; }
+                if (renderer.shadowMap.needsUpdate) lastShadowT = now;
                 seaMat.uniforms.uTime.value = rivMat.uniforms.uTime.value = now / 1000;
                 if (flash) {
                     const k = (now - flash.t) / 1800;
@@ -2210,6 +2236,8 @@ window.City3D = {
             refreshHover() { if (hoverI >= 0) setHover(hoverI); },
             setWatch(on) { DIR.on = on; DIR.until = 0; DIR.started = performance.now(); DIR.lastEvent = world ? world.events.length - 4 : -1; },
             get watching() { return DIR.on; },
+            get idleMs() { return performance.now() - CAM.lastInput; },
+            get updateMs() { return perf.lastUpdateMs; },
             // 测试用
             _debug: { CAM, scene, renderer, camera, chunks, perf, tileAt, groundHit, hAt, refresh }
         };
