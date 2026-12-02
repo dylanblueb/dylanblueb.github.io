@@ -349,20 +349,26 @@ void main(){
   // ---- 输入：倾斜 / 拖动 / 鼠标 ----
   var tiltOn = false, tiltWanted = true, tiltSeen = false, ref = null, tiltRaw = null;
   var bTilt = document.getElementById('bTilt'), bCal = document.getElementById('bCal'), bInv = document.getElementById('bInv');
-  var invX = true; try { if(localStorage.getItem('mistInvX') === '0') invX = false; } catch(e){}
+  var invX = false; try { if(localStorage.getItem('mistInvX2') === '1') invX = true; } catch(e){}
   function showInv(){ bInv.textContent = '左右 ' + (invX ? '反' : '正'); }
   showInv();
-  bInv.onclick = function(){ invX = !invX; try { localStorage.setItem('mistInvX', invX ? '1' : '0'); } catch(e){} showInv(); };
+  bInv.onclick = function(){ invX = !invX; try { localStorage.setItem('mistInvX2', invX ? '1' : '0'); } catch(e){} showInv(); };
   function angle(){ return (screen.orientation && typeof screen.orientation.angle === 'number') ? screen.orientation.angle : (window.orientation || 0); }
+  // 用完整姿态（α β γ）算出手机背面所指的方向，再取水平方位角与俯仰角。
+  // 只用 β/γ 欧拉角时，手机竖握左右转到一定角度会遇到万向节奇点（γ 跨 ±90° 时 β 翻转 180°），视角会突然朝下。
   function onOri(e){
     if(e.beta == null || e.gamma == null) return;
     tiltSeen = true;
-    var a = ((angle() % 360) + 360) % 360, r;
-    if(a === 90) r = [e.beta, -e.gamma];
-    else if(a === 270) r = [-e.beta, e.gamma];
-    else r = [e.gamma, e.beta];
-    tiltRaw = r;
-    if(!ref) ref = r.slice();
+    var k = Math.PI / 180, a = (e.alpha || 0) * k, b = e.beta * k, g = e.gamma * k;
+    var ca = Math.cos(a), sa = Math.sin(a), cb = Math.cos(b), sb = Math.sin(b), cg = Math.cos(g), sg = Math.sin(g);
+    var bx = -(ca * sg + sa * sb * cg), by = -(sa * sg - ca * sb * cg), bz = -(cb * cg);   // 背面朝向（东、北、上）
+    var pit = Math.asin(clamp(bz, -1, 1));
+    var yaw = (tiltRaw && Math.abs(bz) > 0.97) ? tiltRaw[0] : Math.atan2(bx, by);   // 几乎朝正上/正下时方位角不可靠，沿用上一帧
+    if(tiltRaw){   // 方位角展开成连续值，避免跨 ±180° 时跳变
+      var d = yaw - tiltRaw[0]; d -= Math.round(d / (2 * Math.PI)) * 2 * Math.PI; yaw = tiltRaw[0] + d;
+    }
+    tiltRaw = [yaw, pit];
+    if(!ref) ref = tiltRaw.slice();
   }
   function clamp(x, a, b){ return Math.max(a, Math.min(b, x)); }
   function enableTilt(){
@@ -438,9 +444,13 @@ void main(){
     // 目标视角
     var tx = lookT[0], ty = lookT[1];
     if(tiltOn && tiltWanted && tiltRaw && ref && !drag){
-      var k = Math.PI / 180;
-      tx = clamp((tiltRaw[0] - ref[0]) * k * (invX ? -1.0 : 1.0), -0.8, 0.8);
-      ty = clamp((tiltRaw[1] - ref[1]) * k * 0.8, -0.45, 0.5);
+      // 超出可转范围时让参考点跟着走：转回来立刻有反应，不会卡在边上
+      var dx = tiltRaw[0] - ref[0];
+      if(dx > 0.8) ref[0] = tiltRaw[0] - 0.8; else if(dx < -0.8) ref[0] = tiltRaw[0] + 0.8;
+      var dy = (tiltRaw[1] - ref[1]) * 0.8;
+      if(dy > 0.5) ref[1] = tiltRaw[1] - 0.5 / 0.8; else if(dy < -0.45) ref[1] = tiltRaw[1] + 0.45 / 0.8;
+      tx = clamp((tiltRaw[0] - ref[0]) * (invX ? -1.0 : 1.0), -0.8, 0.8);
+      ty = clamp((tiltRaw[1] - ref[1]) * 0.8, -0.45, 0.5);
     } else if(mouse && !drag){
       tx = mouse[0] * 1.2; ty = mouse[1] * 0.6;
     }
