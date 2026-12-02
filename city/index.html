@@ -69,6 +69,7 @@ canvas#chart{width:100%;height:60px;background:#0d1015;border-radius:6px}
   <span class="stat">第<b id="sYear">0</b> 年</span>
   <span class="stat">人口<b id="sPop">0</b></span>
   <span class="stat">聚落<b id="sTowns">0</b></span>
+  <span class="stat">街区<b id="sDists">0</b></span>
   <span class="stat">绿地开发<b id="sDev">0%</b></span>
   <span class="stat">最高<b id="sFloors">1</b> 层</span>
   <span class="grow"></span>
@@ -76,6 +77,7 @@ canvas#chart{width:100%;height:60px;background:#0d1015;border-radius:6px}
   <span class="stat">速度</span><input type="range" id="speed" min="1" max="40" value="8"><span class="stat" id="sSpeed">8 年/秒</span>
   <button id="bWatch" title="镜头自动在热闹的城镇之间漂移（C）">🎬 观看</button>
   <button id="bHome" title="回到全景">🧭 全景</button>
+  <button id="bDist" title="给每个街区染上自己的颜色（V）">🗺 分区</button>
   <input type="text" id="seed" title="种子">
   <button id="bSeed">新世界</button>
   <button id="bToday">今日世界</button>
@@ -87,7 +89,7 @@ canvas#chart{width:100%;height:60px;background:#0d1015;border-radius:6px}
     <div id="view3d"><canvas id="labels"></canvas></div>
     <div id="era" class="panel">时代：<b id="eraName">平地生长</b></div>
     <div id="chron" class="panel"><h3><span>📜 编年史</span><span id="chronToggle">收起</span></h3><ul id="chronList"></ul></div>
-    <div id="help" class="panel">拖动旋转 · 右键/Shift 拖动平移 · 滚轮缩放 · 双击飞过去 · 点击查看<br>触屏：单指旋转 · 双指捏合缩放/平移 · 轻点查看 · 双击飞过去</div>
+    <div id="help" class="panel">拖动旋转 · 右键/Shift 拖动平移 · 滚轮缩放 · 双击飞过去 · 点击查看 · V 分区<br>触屏：单指旋转 · 双指捏合缩放/平移 · 轻点查看 · 双击飞过去</div>
     <div id="caption" class="panel"></div>
     <div id="tip"></div>
   </div>
@@ -106,6 +108,7 @@ canvas#chart{width:100%;height:60px;background:#0d1015;border-radius:6px}
       <h3 id="selName">—</h3>
       <div id="selTile"></div>
       <div class="kv" id="selKv"></div>
+      <div id="selDist" style="display:none"><h3 id="selDName" style="margin-top:10px">—</h3><div class="hint" id="selDDesc" style="margin:0 0 6px"></div><div class="kv" id="selDKv"></div></div>
     </section>
     <section>
       <h3>人口曲线</h3>
@@ -126,6 +129,17 @@ canvas#chart{width:100%;height:60px;background:#0d1015;border-radius:6px}
         <span><i style="background:#a86be0"></i>矿脉</span><span><i style="background:#3d6440"></i>森林</span>
       </div>
     </section>
+    <section>
+      <h3>街区（🗺 分区图层的颜色）</h3>
+      <div class="legend">
+        <span><i style="background:#d9b048"></i>老城 · 黛瓦</span><span><i style="background:#3f8fd6"></i>港区 · 蓝顶</span>
+        <span><i style="background:#c6623a"></i>工坊区 · 砖墙</span><span><i style="background:#e8453c"></i>市集区 · 朱顶</span>
+        <span><i style="background:linear-gradient(90deg,#e08a4a,#8fd060,#c06aa8)"></i>住宅区 · 各异</span><span><i style="background:#52d2e6"></i>高塔区 · 玻璃</span>
+        <span><i style="background:#8d6a4e"></i>矿业区 · 锈顶</span><span><i style="background:#a9c44a"></i>田园区 · 茅顶</span>
+        <span><i style="background:#7f9f72"></i>山城 · 青瓦</span><span><i style="background:#3fb894"></i>河畔区 · 碧瓦</span>
+      </div>
+      <div class="hint">聚落长大后会分出一个个“坊”，每坊按占多数的建筑和地形定性格，屋顶墙色随之不同。</div>
+    </section>
   </aside>
 </main>
 </div>
@@ -133,7 +147,8 @@ canvas#chart{width:100%;height:60px;background:#0d1015;border-radius:6px}
 // ===== 生长城市 · 核心模拟（无 DOM，可在 Node 中运行） =====
 const City = (function () {
     'use strict';
-    const W = 160, H = 100, N = W * H;
+    const W = 320, H = 200, N = W * H;          // 2026-12：从 160×100 扩大到 320×200（面积 4 倍）
+    const AREA = N / 16000;                         // 相对旧地图的面积倍数
     const B = { NONE: 0, ROAD: 1, HOUSE: 2, FARM: 3, MARKET: 4, WORKSHOP: 5, MINE: 6, PORT: 7, RUIN: 8, BRIDGE: 9 };
     const BNAME = ['空地', '道路', '民居', '农田', '市场', '工坊', '矿场', '港口', '废墟', '桥'];
     const SEA = 1, RIVER = 2;
@@ -180,53 +195,76 @@ const City = (function () {
 
     // ---------- 地形 ----------
     function genTerrain(w) {
-        const rng = w.rng, n1 = makeNoise(rng), n2 = makeNoise(rng);
-        const coast = Math.floor(rng() * 4);          // 哪一边是海
-        const hasSea = rng() < 0.8;
+        const rng = w.rng, n1 = makeNoise(rng), n2 = makeNoise(rng), n3 = makeNoise(rng), n4 = makeNoise(rng), n5 = makeNoise(rng);
+        // 海岸形态：一边临海 / 两边临海 / 海岛 / 内陆（只有湖）
+        const roll = rng();
+        const mode = roll < 0.45 ? 'one' : roll < 0.72 ? 'two' : roll < 0.88 ? 'island' : 'inland';
+        const s1 = Math.floor(rng() * 4), s2 = (s1 + 1 + Math.floor(rng() * 2) * 2) % 4;   // 第二条海岸与第一条相邻
+        const ridgeAng = rng() * Math.PI, ca = Math.cos(ridgeAng), sa = Math.sin(ridgeAng);
         for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
-            let h = fbm(n1, x / 28, y / 28, 5);
-            h = (h - 0.5) * 1.6 + 0.55;
-            if (hasSea) {
-                const d = [x / W, 1 - x / W, y / H, 1 - y / H][coast];
-                h -= Math.max(0, 0.28 - d) * 2.2;
-            }
-            w.height[idx(x, y)] = h;
-            w.forest[idx(x, y)] = fbm(n2, x / 14, y / 14, 3) > 0.58 ? 1 : 0;
+            const i = idx(x, y);
+            let h = fbm(n1, x / 42, y / 42, 6);
+            h = (h - 0.5) * 1.55 + 0.53;
+            // 山脉：沿某个方向拉长的脊线噪声，只在一部分地区隆起
+            const rx = (x * ca + y * sa) / 70, ry = (-x * sa + y * ca) / 26;
+            const ridge = 1 - Math.abs(2 * fbm(n3, rx, ry, 4) - 1);
+            const mtn = Math.max(0, fbm(n4, x / 85, y / 85, 2) - 0.45) * 2.2;
+            h += Math.pow(ridge, 3) * 0.42 * Math.min(1, mtn) - 0.05;
+            // 弯曲的海岸线
+            const warp = (fbm(n2, x / 22, y / 22, 3) - 0.5) * 0.14;
+            const ds = [x / W, 1 - x / W, y / H, 1 - y / H];
+            if (mode === 'one' || mode === 'two') { h -= Math.max(0, 0.24 - ds[s1] - warp) * 2.4; if (mode === 'two') h -= Math.max(0, 0.18 - ds[s2] - warp) * 2.4; }
+            else if (mode === 'island') { const ex = (x / W - 0.5) * 2, ey = (y / H - 0.5) * 2, r = Math.sqrt(ex * ex * 0.8 + ey * ey); h -= Math.max(0, r - 0.72 - warp * 2) * 1.5; }
+            w.height[i] = h;
+            w.forest[i] = fbm(n5, x / 16, y / 16, 3) > 0.58 ? 1 : 0;
         }
-        for (let i = 0; i < N; i++) if (w.height[i] < 0.3) w.water[i] = SEA;
+        for (let i = 0; i < N; i++) if (w.height[i] < 0.3) w.water[i] = SEA;   // 低洼处成湖
         // 河流：从高处顺坡流下
-        const nRiv = 2 + Math.floor(rng() * 3);
+        const nRiv = 5 + Math.floor(rng() * 4), par = drainage(w), srcs = [];
         for (let r = 0; r < nRiv; r++) {
-            let best = -1;
-            for (let k = 0; k < 200; k++) { const i = Math.floor(rng() * N); if (!w.water[i] && w.height[i] > 0.66 && (best < 0 || w.height[i] > w.height[best])) best = i; }
-            if (best >= 0) carveRiver(w, best % W, Math.floor(best / W), rng);
+            // 源头：高处、离入海口远、彼此分开
+            let best = -1, bs = -1;
+            for (let k = 0; k < 500; k++) {
+                const i = Math.floor(rng() * N); if (w.water[i] || w.height[i] < 0.6) continue;
+                const x = i % W, y = (i / W) | 0; if (srcs.some(j => Math.hypot(j % W - x, ((j / W) | 0) - y) < 30)) continue;
+                const sc = par.len[i] * (0.6 + w.height[i]); if (sc > bs) { bs = sc; best = i; }
+            }
+            if (best >= 0) srcs.push(best);
+            if (best >= 0) carveRiver(w, best % W, Math.floor(best / W), rng, par);
         }
         // 矿脉
-        const nOre = 4 + Math.floor(rng() * 4);
-        for (let k = 0, made = 0; k < 400 && made < nOre; k++) {
+        const nOre = Math.round((4 + Math.floor(rng() * 4)) * AREA * 0.65);
+        for (let k = 0, made = 0; k < 1600 && made < nOre; k++) {
             const x = Math.floor(rng() * W), y = Math.floor(rng() * H), i = idx(x, y);
             if (w.water[i] || w.height[i] < 0.55 || w.height[i] > 0.85) continue;
             placeOre(w, x, y, 2 + Math.floor(rng() * 2), 160 + Math.floor(rng() * 95)); made++;
         }
+        w.terrainMode = mode;
         recomputeField(w);
     }
-    function carveRiver(w, x, y, rng) {
-        for (let step = 0; step < 500; step++) {
-            const i = idx(x, y);
+    // 排水方向：从海与地图边缘做 priority-flood，每格记下“水往哪格流”，河顺着它一路流到海或边上
+    function drainage(w) {
+        const par = new Int32Array(N).fill(-2), F = new Float32Array(N), heap = [];
+        const push = (i, f) => { heap.push([f, i]); let k = heap.length - 1; while (k > 0) { const p = (k - 1) >> 1; if (heap[p][0] <= heap[k][0]) break; [heap[p], heap[k]] = [heap[k], heap[p]]; k = p; } };
+        const pop = () => { const top = heap[0], last = heap.pop(); if (heap.length) { heap[0] = last; let k = 0; for (;;) { const l = 2 * k + 1, r = l + 1; let m = k; if (l < heap.length && heap[l][0] < heap[m][0]) m = l; if (r < heap.length && heap[r][0] < heap[m][0]) m = r; if (m === k) break; [heap[m], heap[k]] = [heap[k], heap[m]]; k = m; } } return top; };
+        for (let i = 0; i < N; i++) { const x = i % W, y = (i / W) | 0; if (w.water[i] === SEA || x === 0 || y === 0 || x === W - 1 || y === H - 1) { par[i] = -1; F[i] = w.height[i]; push(i, F[i]); } }
+        const order = [];
+        while (heap.length) {
+            const [f, i] = pop(); const x = i % W, y = (i / W) | 0; order.push(i);
+            for (const [dx, dy] of N4) { const nx = x + dx, ny = y + dy; if (!inb(nx, ny)) continue; const j = idx(nx, ny); if (par[j] !== -2) continue; par[j] = i; F[j] = Math.max(w.height[j], f + 1e-5); push(j, F[j]); }
+        }
+        const len = new Uint16Array(N);
+        for (const i of order) if (par[i] >= 0) len[i] = len[par[i]] + 1;
+        return { par, len };
+    }
+    function carveRiver(w, x, y, rng, par) {
+        let i = idx(x, y);
+        par = par.par;
+        for (let step = 0; step < 4000 && i >= 0; step++) {
             if (w.water[i] === SEA) return;
+            if (w.water[i] === RIVER && step > 0) return;          // 汇入别的河
             w.water[i] = RIVER; w.forest[i] = 0; w.ore[i] = 0;
-            let bx = -1, by = -1, bh = Infinity;
-            for (const [dx, dy] of N4) {
-                const nx = x + dx, ny = y + dy;
-                if (!inb(nx, ny)) return;
-                const j = idx(nx, ny);
-                if (w.water[j] === RIVER) continue;
-                const h = w.height[j] + rng() * 0.02;
-                if (h < bh) { bh = h; bx = nx; by = ny; }
-            }
-            if (bx < 0) return;
-            if (bh > w.height[i]) w.height[idx(bx, by)] = w.height[i] - 0.001;   // 冲开小洼地
-            x = bx; y = by;
+            i = par[i];
         }
     }
     function placeOre(w, cx, cy, r, amt) {
@@ -262,13 +300,15 @@ const City = (function () {
             fert: new Float32Array(N), distWater: new Uint8Array(N),
             build: new Uint8Array(N), level: new Uint8Array(N), owner: new Int16Array(N).fill(-1), ruinAge: new Uint16Array(N), built: new Uint16Array(N),
             access: new Uint16Array(N).fill(9999),
-            towns: [], used: new Set(), events: [], history: [], stats: {}, devRatio: 0, vertical: false, verticalYear: 0
+            towns: [], used: new Set(), events: [], history: [], stats: {}, devRatio: 0, vertical: false, verticalYear: 0,
+            district: new Int16Array(N).fill(-1), districts: [], dused: new Set(), distVersion: 0
         };
         genTerrain(w);
+        w.dnoise = makeNoise(w.rng);
         // 第一批村庄
-        const n0 = 1 + Math.floor(w.rng() * 2);
+        const n0 = 2 + Math.floor(w.rng() * 3);
         for (let k = 0; k < n0; k++) { const s = bestSite(w, 400); if (s >= 0) found(w, s % W, (s / W) | 0); }
-        computeAccess(w); stats(w);
+        computeAccess(w); updateDistricts(w); stats(w);
         return w;
     }
     function log(w, type, text, x, y, major) { w.events.push({ t: w.year, type, text, x, y, major: !!major }); if (w.events.length > 400) w.events.shift(); }
@@ -294,7 +334,7 @@ const City = (function () {
         for (let k = 0; k < tries; k++) { const i = Math.floor(w.rng() * N), s = siteScore(w, i); if (s > bs) { bs = s; best = i; } }
         return best;
     }
-    const SOFT_CAP = 0.78, VERTICAL_AT = 0.72;
+    const SOFT_CAP = 0.78, VERTICAL_AT = 0.72, MAX_TOWNS = Math.round(14 * AREA * 0.65);
     // 接近软终点时，新占绿地越来越难（废墟上重建不受限）
     function greenBlocked(w, i) {
         if (w.build[i] !== B.NONE || w.devRatio < SOFT_CAP - 0.04) return false;
@@ -309,11 +349,12 @@ const City = (function () {
         if (b === B.PORT) return 220 + jit;
         return 0;
     }
-    function setB(w, i, b, owner, lvl) { w.build[i] = b; w.level[i] = lvl || 1; w.owner[i] = owner; w.ruinAge[i] = 0; w.built[i] = w.year; if (b !== B.NONE) w.forest[i] = 0; }
+    function setB(w, i, b, owner, lvl) { w.build[i] = b; w.level[i] = lvl || 1; w.owner[i] = owner; w.ruinAge[i] = 0; w.built[i] = w.year; if (b !== B.NONE) { w.forest[i] = 0; w.district[i] = nearestDistrict(w, i, owner); } else w.district[i] = -1; }
 
     function found(w, x, y, byUser) {
         const t = { id: w.towns.length, name: makeName(w.rng, w.used), x, y, founded: w.year, pop: 12, peak: 12, status: 'village', roads: [], bridges: 0, hasPort: false };
         w.towns.push(t);
+        newDistrict(w, t, x, y, true);
         setB(w, idx(x, y), B.MARKET, t.id);
         // 十字小街
         for (const [dx, dy] of N4) for (let k = 1; k <= 3; k++) { const nx = x + dx * k, ny = y + dy * k; if (!inb(nx, ny)) break; const j = idx(nx, ny); if (!buildable(w, j)) break; setB(w, j, B.ROAD, t.id); t.roads.push(j); }
@@ -324,11 +365,12 @@ const City = (function () {
         // 连到最近的城镇
         let near = null, nd = Infinity;
         for (const o of w.towns) if (o !== t && o.status !== 'abandoned') { const d = Math.hypot(o.x - x, o.y - y); if (d < nd) { nd = d; near = o; } }
-        if (near && nd < 90) { if (buildRoad(w, t, idx(x, y), idx(near.x, near.y), true)) log(w, 'road', fullName(t) + ' 与 ' + fullName(near) + ' 之间修通了大道', (x + near.x) / 2, (y + near.y) / 2, false); }
+        if (near && nd < 120) { if (buildRoad(w, t, idx(x, y), idx(near.x, near.y), true)) log(w, 'road', fullName(t) + ' 与 ' + fullName(near) + ' 之间修通了大道', (x + near.x) / 2, (y + near.y) / 2, false); }
         return t;
     }
 
     // ---------- 道路（Dijkstra，地形代价） ----------
+    const RD = { dist: new Float64Array(N), prev: new Int32Array(N) };
     function stepCost(w, j, t, allowBridge) {
         if (w.water[j] === SEA) return Infinity;
         if (w.water[j] === RIVER) return allowBridge ? 14 : Infinity;
@@ -339,7 +381,7 @@ const City = (function () {
         return c;
     }
     function buildRoad(w, t, from, to, allowBridge, maxCost) {
-        const dist = new Float64Array(N).fill(Infinity), prev = new Int32Array(N).fill(-1);
+        const dist = RD.dist, prev = RD.prev; dist.fill(Infinity); prev.fill(-1);
         const heap = [];
         const push = (i, d, g) => { heap.push([d, i, g]); let k = heap.length - 1; while (k > 0) { const p = (k - 1) >> 1; if (heap[p][0] <= heap[k][0]) break; [heap[p], heap[k]] = [heap[k], heap[p]]; k = p; } };
         const pop = () => { const top = heap[0], last = heap.pop(); if (heap.length) { heap[0] = last; let k = 0; for (;;) { const l = 2 * k + 1, r = l + 1; let m = k; if (l < heap.length && heap[l][0] < heap[m][0]) m = l; if (r < heap.length && heap[r][0] < heap[m][0]) m = r; if (m === k) break; [heap[m], heap[k]] = [heap[k], heap[m]]; k = m; } } return top; };
@@ -565,8 +607,9 @@ const City = (function () {
         // 开拓新村
         const alive = w.towns.filter(t => t.status !== 'abandoned');
         const total = alive.reduce((s, t) => s + t.pop, 0);
-        if (alive.length < 14 && rng() < 0.012 + total / 60000) { const s = bestSite(w, 300); if (s >= 0 && !greenBlocked(w, s)) found(w, s % W, (s / W) | 0); }
+        if (alive.length < MAX_TOWNS && rng() < 0.02 + total / 70000) { const s = bestSite(w, 300); if (s >= 0 && !greenBlocked(w, s)) found(w, s % W, (s / W) | 0); }
         if (w.year % 3 === 0) computeAccess(w);
+        if (w.year % 10 === 0) updateDistricts(w);
         stats(w);
     }
     function upgradeJob(w, t) {
@@ -673,7 +716,7 @@ const City = (function () {
         w.decayAcc = {}; w.renewAcc = {};
     }
     function ruins(w) {
-        for (let i = 0; i < N; i++) if (w.build[i] === B.RUIN) { w.ruinAge[i]++; if (w.ruinAge[i] > 60 + (i % 40)) { w.build[i] = B.NONE; w.owner[i] = -1; if (w.fert[i] > 0.5 && (i % 3 === 0)) w.forest[i] = 1; } }
+        for (let i = 0; i < N; i++) if (w.build[i] === B.RUIN) { w.ruinAge[i]++; if (w.ruinAge[i] > 60 + (i % 40)) { w.build[i] = B.NONE; w.owner[i] = -1; w.district[i] = -1; if (w.fert[i] > 0.5 && (i % 3 === 0)) w.forest[i] = 1; } }
     }
     function stats(w) {
         const s = { pop: 0, towns: 0, cities: 0, villages: 0, buildings: 0, roads: 0, ruins: 0, bridges: 0 };
@@ -690,10 +733,143 @@ const City = (function () {
         }
         let maxLv = 0; for (let i = 0; i < N; i++) if (w.build[i] === B.HOUSE && w.level[i] > maxLv) maxLv = w.level[i];
         s.maxFloors = maxLv;
+        s.districts = 0; for (const d of w.districts) if (d.alive) s.districts++;
         s.pop = Math.round(s.pop);
         w.stats = s;
         w.history.push({ y: w.year, pop: s.pop });
         if (w.history.length > 600) w.history.shift();
+    }
+
+    // ---------- 分区（街区 / 坊） ----------
+    // 每个聚落随着扩张长出新的“坊”：种子点 + 带扰动的最近距离划分（Voronoi），
+    // 每 10 年重算一次边界、人口与性格；性格由坊内占多数的建筑和地形决定。
+    const DTYPES = [
+        { k: 'old', n: '老城' }, { k: 'port', n: '港区' }, { k: 'craft', n: '工坊区' }, { k: 'market', n: '市集区' }, { k: 'res', n: '住宅区' },
+        { k: 'tower', n: '高塔区' }, { k: 'mine', n: '矿业区' }, { k: 'farm', n: '田园区' }, { k: 'hill', n: '山城' }, { k: 'river', n: '河畔区' }, { k: 'ruin', n: '旧墟' }
+    ];
+    const DT = {}; DTYPES.forEach((d, i) => DT[d.k] = i);
+    const DA = ['安', '永', '崇', '宣', '长', '兴', '怀', '光', '通', '德', '春', '延', '升', '宁', '昌', '丰', '仁', '善', '和', '嘉', '广', '靖', '修', '明', '清', '福', '太', '保', '开', '常', '景', '静', '晋', '泰', '平', '大'];
+    const DB = ['仁', '宁', '乐', '平', '义', '化', '德', '善', '安', '兴', '康', '福', '政', '业', '明', '寿', '贤', '济', '顺', '泰', '和', '华', '庆', '昌', '道', '阳', '坤', '昭', '信', '成'];
+    const MAX_DISTRICTS = Math.round(20 * AREA);          // 320×200 时 80 个
+    const D_SPACING = 11;                                 // 新坊离本城已有坊心的最小距离
+    function makeDName(w) {
+        for (let k = 0; k < 80; k++) { const a = DA[Math.floor(w.rng() * DA.length)], b = DB[Math.floor(w.rng() * DB.length)]; if (a === b) continue; const n = a + b + '坊'; if (!w.dused.has(n)) { w.dused.add(n); return n; } }
+        return '第' + (w.districts.length + 1) + '坊';
+    }
+    function newDistrict(w, t, x, y, core) {
+        const d = { id: w.districts.length, name: makeDName(w), town: t.id, x, y, cx: x, cy: y, founded: w.year, core: !!core, type: DT.res, cand: -1, prevType: -1,
+            cells: 0, bld: 0, pop: 0, houses: 0, tall: 0, farms: 0, markets: 0, workshops: 0, mines: 0, ports: 0, ruins: 0, maxLv: 0, logged: !!core };
+        w.districts.push(d);
+        return d;
+    }
+    const djit = (w, i) => (w.dnoise((i % W) / 5, ((i / W) | 0) / 5) - 0.5) * 7;
+    function nearestDistrict(w, i, owner) {
+        const ds = w.districts; if (!ds.length) return -1;
+        const x = i % W, y = (i / W) | 0, j = djit(w, i);
+        let best = -1, bd = Infinity;
+        for (let k = 0; k < ds.length; k++) {
+            const d = ds[k]; const dx = d.x - x, dy = d.y - y;
+            let dd = Math.sqrt(dx * dx + dy * dy) + j;
+            if (owner >= 0 && d.town !== owner) dd += 9;
+            if (dd < bd) { bd = dd; best = k; }
+        }
+        return best;
+    }
+    const isBld = b => b === B.HOUSE || b === B.MARKET || b === B.WORKSHOP || b === B.MINE || b === B.PORT;
+    function dirWord(dx, dy) {
+        if (Math.hypot(dx, dy) < 4) return '中心';
+        const a = Math.atan2(dy, dx) * 180 / Math.PI;   // y 向下 = 南
+        const names = ['东', '东南', '南', '西南', '西', '西北', '北', '东北'];
+        return names[((Math.round(a / 45) % 8) + 8) % 8];
+    }
+    function updateDistricts(w) {
+        const ds = w.districts;
+        // 1) 新坊：每个聚落找一片离本城已有坊心都较远、建筑又够密的地方
+        if (ds.length < MAX_DISTRICTS) {
+            const byTown = w.towns.map(() => []);
+            for (const d of ds) if (byTown[d.town]) byTown[d.town].push(d);
+            const cand = w.towns.map(() => ({ i: -1, s: -1 }));
+            for (let i = 0; i < N; i++) {
+                const o = w.owner[i]; if (o < 0 || !isBld(w.build[i])) continue;
+                const t = w.towns[o]; if (t.status === 'abandoned') continue;
+                const x = i % W, y = (i / W) | 0;
+                let md = Infinity; for (const d of byTown[o]) { const dd = Math.hypot(d.x - x, d.y - y); if (dd < md) md = dd; }
+                if (md < D_SPACING) continue;
+                let near = 0;   // 其他城的坊心太近也不行
+                for (const d of ds) if (d.town !== o && Math.hypot(d.x - x, d.y - y) < 7) { near = 1; break; }
+                if (near) continue;
+                let dens = 0;
+                for (let yy = y - 4; yy <= y + 4; yy++) for (let xx = x - 4; xx <= x + 4; xx++) if (inb(xx, yy) && isBld(w.build[idx(xx, yy)])) dens++;
+                if (dens < 9) continue;
+                const s = dens + Math.min(md, 20) * 0.3;
+                if (s > cand[o].s) cand[o] = { i, s };
+            }
+            for (let o = 0; o < cand.length && ds.length < MAX_DISTRICTS; o++) if (cand[o].i >= 0) { const i = cand[o].i; newDistrict(w, w.towns[o], i % W, (i / W) | 0, false); }
+        }
+        // 2) 重新划分边界并统计
+        for (const d of ds) { d.cells = d.bld = d.houses = d.tall = d.farms = d.markets = d.workshops = d.mines = d.ports = d.ruins = d.maxLv = 0; d.housing = 0; d.sx = 0; d.sy = 0; d.hsum = 0; d.riv = 0; d.sea = 0; d.lvsum = 0; d.oldest = w.year; }
+        const dist = w.district;
+        for (let i = 0; i < N; i++) {
+            const b = w.build[i];
+            if (b === B.NONE) { dist[i] = -1; continue; }
+            const k = nearestDistrict(w, i, w.owner[i]); dist[i] = k;
+            const d = ds[k]; if (!d) continue;
+            d.cells++; d.sx += i % W; d.sy += (i / W) | 0; d.hsum += w.height[i]; if (w.distWater[i] <= 1 && !w.water[i]) { let sea = 0; for (const [dx, dy] of N4) { const nx = (i % W) + dx, ny = ((i / W) | 0) + dy; if (inb(nx, ny) && w.water[idx(nx, ny)] === SEA) sea = 1; } if (sea) d.sea++; else d.riv++; }
+            if (b === B.HOUSE) { d.houses++; d.housing += w.level[i] * 8; d.lvsum += w.level[i]; if (w.level[i] >= 5) d.tall++; if (w.level[i] > d.maxLv) d.maxLv = w.level[i]; }
+            else if (b === B.FARM) d.farms++; else if (b === B.MARKET) d.markets++; else if (b === B.WORKSHOP) d.workshops++; else if (b === B.MINE) d.mines++; else if (b === B.PORT) d.ports++; else if (b === B.RUIN) d.ruins++;
+            if (isBld(b)) { d.bld++; if (w.built[i] < d.oldest) d.oldest = w.built[i]; }
+        }
+        // 3) 人口按住房分给各坊；性格判定（连续两次一致才改变，避免来回跳）
+        const townHousing = w.towns.map(() => 0);
+        const G = { bld: 0, mine: 0, craft: 0, market: 0, lvs: 0, houses: 0, farm: 0, cells: 0 };
+        for (const d of ds) { townHousing[d.town] += d.housing; G.bld += d.bld; G.mine += d.mines; G.craft += d.workshops; G.market += d.markets; G.lvs += d.lvsum; G.houses += d.houses; G.farm += d.farms; G.cells += d.cells; }
+        const gb = Math.max(1, G.bld), g = { mine: Math.max(0.01, G.mine / gb), craft: Math.max(0.02, G.craft / gb), market: Math.max(0.02, G.market / gb), lv: Math.max(1, G.lvs / Math.max(1, G.houses)), farm: Math.max(0.05, G.farm / Math.max(1, G.cells)) };
+        for (const d of ds) {
+            const t = w.towns[d.town];
+            d.pop = t.status === 'abandoned' || !townHousing[d.town] ? 0 : Math.round(t.pop * d.housing / townHousing[d.town]);
+            if (d.cells) { d.cx = d.sx / d.cells; d.cy = d.sy / d.cells; }
+            d.alive = d.cells >= 4;
+            if (!d.alive) continue;
+            const nt = classify(w, d, t, g);
+            if (nt === d.type) { d.cand = -1; }
+            else if (!d.logged || nt === d.cand || w.year - d.founded < 15) { d.prevType = d.type; d.type = nt; d.cand = -1; if (d.logged && w.year - d.founded >= 15 && d.bld >= 12) log(w, 'district', '「' + d.name + '」（' + fullName(t) + '）从' + DTYPES[d.prevType].n + '变成了' + DTYPES[nt].n, Math.round(d.cx), Math.round(d.cy), nt === DT.tower || nt === DT.old); }
+            else d.cand = nt;
+            if (!d.logged && d.bld >= 6) {
+                d.logged = true;
+                log(w, 'district', fullName(t) + ' ' + dirWord(d.x - t.x, d.y - t.y) + '面长出了新的街区「' + d.name + '」（' + DTYPES[d.type].n + '）', d.x, d.y, false);
+            }
+        }
+        w.distVersion++;
+    }
+    // 性格：与全图平均相比，坊里什么特别多（区位商），就是什么区
+    function classify(w, d, t, g) {
+        const b = Math.max(1, d.bld), age = w.year - d.oldest, avgLv = d.houses ? d.lvsum / d.houses : 0;
+        if (d.ruins >= 6 && d.ruins > (d.bld + d.ruins) * 0.5) return DT.ruin;
+        const isOld = d.core && t.status !== 'village' && w.year - t.founded >= 120 && age >= 80;
+        if (d.ports >= 1 && d.sea >= d.cells * 0.06) return DT.port;
+        if (isOld && d.type === DT.old) return DT.old;
+        if (d.bld < 8) { if (d.farms >= d.cells * 0.6 && d.cells >= 10) return DT.farm; if (d.cells && d.hsum / d.cells > 0.6) return DT.hill; if (d.riv + d.sea >= d.cells * 0.2) return DT.river; return DT.res; }   // 太小的坊看不出性格
+        let best = -1, bs = 0, cur = 0;
+        const cand = (type, ok, lq) => { if (!ok) return; if (type === d.type) cur = lq; if (lq > bs) { bs = lq; best = type; } };
+        cand(DT.mine, d.mines >= 2, (d.mines / b) / g.mine);
+        cand(DT.craft, d.workshops >= 3, (d.workshops / b) / g.craft);
+        cand(DT.market, d.markets >= 2, (d.markets / b) / g.market * 0.95);
+        cand(DT.tower, d.tall >= 6 && avgLv >= 6, avgLv / g.lv * 1.18);
+        cand(DT.farm, d.farms >= d.cells * 0.35, (d.farms / d.cells) / g.farm);
+        if (cur >= 1.15 && !isOld && cur >= bs * 0.75) return d.type;     // 已有性格有黏性
+        if (best >= 0 && bs >= (isOld ? 2.2 : 1.45)) return best;
+        if (isOld) return DT.old;
+        if (d.cells && d.hsum / d.cells > 0.6) return DT.hill;
+        if (d.riv + d.sea >= d.cells * 0.2) return DT.river;
+        return DT.res;
+    }
+    function districtAt(w, x, y) {
+        if (!inb(x, y) || w.water[idx(x, y)] === SEA) return null;
+        const k = w.district[idx(x, y)];
+        if (k >= 0) return w.districts[k];
+        let best = null, bd = 5;   // 空地：取附近的坊
+        for (let yy = y - 3; yy <= y + 3; yy++) for (let xx = x - 3; xx <= x + 3; xx++) { if (!inb(xx, yy)) continue; const j = w.district[idx(xx, yy)]; if (j >= 0) { const dd = Math.hypot(xx - x, yy - y); if (dd < bd) { bd = dd; best = w.districts[j]; } } }
+        return best;
     }
 
     // ---------- 玩家操作 ----------
@@ -708,7 +884,7 @@ const City = (function () {
 
     function townAt(w, x, y) { if (!inb(x, y)) return null; const o = w.owner[idx(x, y)]; if (o >= 0) return w.towns[o]; let best = null, bd = 6; for (const t of w.towns) { const d = Math.hypot(t.x - x, t.y - y); if (d < bd) { bd = d; best = t; } } return best; }
 
-    return { W, H, N, B, BNAME, SEA, RIVER, idx, inb, hashSeed, mulberry32, createWorld, step, fullName, userOre, userRiver, userFound, townAt, recomputeField, computeAccess };
+    return { W, H, N, B, BNAME, SEA, RIVER, DTYPES, DT, districtAt, idx, inb, hashSeed, mulberry32, createWorld, step, fullName, userOre, userRiver, userFound, townAt, recomputeField, computeAccess };
 })();
 if (typeof module !== 'undefined') module.exports = City;
 
@@ -718,8 +894,9 @@ if (typeof module !== 'undefined') module.exports = City;
     const { W, H, N, B, idx, inb } = City;
     const $ = id => document.getElementById(id);
 
-    let world, playing = true, speed = 8, acc = 0, last = performance.now(), tool = 'look', selected = null, selTile = -1, dirty = true;
+    let world, playing = true, speed = 8, acc = 0, last = performance.now(), tool = 'look', selected = null, selTile = -1, selDist = null, dirty = true;
     let r3d = null, last3d = 0, digging = null;
+    const WANT_OVERLAY = /[#&]d=1/.test(String(location.hash || ''));
 
     function today() { const d = new Date(); return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0'); }
     // 种子：#s= 优先，其次 ?seed=，否则今日世界
@@ -732,7 +909,7 @@ if (typeof module !== 'undefined') module.exports = City;
     function pageURL(seed) { return String(location.href).split('#')[0].split('?')[0] + '#s=' + encodeURIComponent(seed); }
     let currentHashSeed = null;
     function start(seed) {
-        world = City.createWorld(seed); selected = null; selTile = -1; digging = null;
+        world = City.createWorld(seed); selected = null; selTile = -1; selDist = null; digging = null;
         $('seed').value = seed; $('selBox').style.display = 'none';
         const daily = seed === 'day-' + today() && !seedFromURL();
         currentHashSeed = daily ? null : seed;
@@ -745,11 +922,11 @@ if (typeof module !== 'undefined') module.exports = City;
     let lastEventCount = -1;
     function refreshPanels(force) {
         const s = world.stats;
-        $('sYear').textContent = world.year; $('sPop').textContent = s.pop.toLocaleString(); $('sTowns').textContent = s.towns;
+        $('sYear').textContent = world.year; $('sPop').textContent = s.pop.toLocaleString(); $('sTowns').textContent = s.towns; $('sDists').textContent = s.districts;
         $('sDev').textContent = Math.round(s.dev * 100) + '%'; $('sFloors').textContent = s.maxFloors;
         $('eraName').textContent = world.vertical ? '向空中发展（第 ' + world.verticalYear + ' 年起）' : '平地生长 · 绿地开发到 72% 后起高楼，约 78% 封顶';
         $('era').classList.toggle('vert', world.vertical);
-        const major = world.events.filter(e => e.major || e.type === 'bridge' || e.type === 'user');
+        const major = world.events.filter(e => e.major || e.type === 'bridge' || e.type === 'user' || e.type === 'district');
         if (force || major.length !== lastEventCount || world.events.length >= 400) {
             lastEventCount = major.length;
             const ul = $('chronList'); ul.innerHTML = '';
@@ -771,7 +948,7 @@ if (typeof module !== 'undefined') module.exports = City;
             ul.appendChild(li);
         }
         drawChart();
-        if (selected || selTile >= 0) showSel();
+        if (selected || selTile >= 0 || selDist) showSel();
     }
     function townRadius(t) { return Math.max(22, Math.min(70, 20 + Math.sqrt(t.pop) * 0.35)); }
     function drawChart() {
@@ -790,26 +967,44 @@ if (typeof module !== 'undefined') module.exports = City;
         let s = TERR(i) + ' · 肥力 ' + Math.round(world.fert[i] * 100) + '%';
         if (world.ore[i]) s += ' · 矿 ' + world.ore[i];
         if (b) s += '<br>' + City.BNAME[b] + (b === B.HOUSE ? ' · ' + world.level[i] + ' 层' : (b === B.MARKET || b === B.WORKSHOP) ? ' ' + world.level[i] + ' 级' : '') + (o >= 0 && world.towns[o] ? ' · ' + City.fullName(world.towns[o]) : '');
+        const d = City.districtAt(world, i % W, (i / W) | 0);
+        if (d && d.alive) s += '<br>街区 · ' + d.name + '（' + City.DTYPES[d.type].n + '）';
         if (b === B.RUIN) s += ' · 已荒废 ' + world.ruinAge[i] + ' 年';
         else if (b && b !== B.ROAD && b !== B.BRIDGE && world.built) s += ' · 建于第 ' + world.built[i] + ' 年';
         return s;
     }
-    function select(t, i) {
+    function select(t, i, d) {
         selected = t || null; selTile = i;
-        $('selBox').style.display = (t || i >= 0) ? '' : 'none';
-        if (r3d) r3d.setSelected(selected);
+        selDist = d !== undefined ? d : (i >= 0 ? City.districtAt(world, i % W, (i / W) | 0) : null);
+        if (selDist && !selDist.alive) selDist = null;
+        $('selBox').style.display = (t || i >= 0 || selDist) ? '' : 'none';
+        if (r3d) r3d.setSelected(selected, d ? d : null);
         dirty = true; showSel();
     }
     function showSel() {
         const t = selected;
         $('selTile').innerHTML = selTile >= 0 ? '📍 (' + (selTile % W) + ', ' + ((selTile / W) | 0) + ') ' + tileText(selTile) : '';
-        if (!t) { $('selName').textContent = '地块'; $('selKv').innerHTML = ''; return; }
+        if (!t) { $('selName').textContent = selDist ? '街区' : '地块'; $('selKv').innerHTML = ''; showDist(); return; }
         const k = { house: 0, farm: 0, market: 0, workshop: 0, mine: 0, port: 0, ruin: 0, tall: 0 };
         for (let i = 0; i < N; i++) if (world.owner[i] === t.id) { const b = world.build[i]; if (b === B.HOUSE) { k.house++; if (world.level[i] >= 5) k.tall++; } else if (b === B.FARM) k.farm++; else if (b === B.MARKET) k.market++; else if (b === B.WORKSHOP) k.workshop++; else if (b === B.MINE) k.mine++; else if (b === B.PORT) k.port++; else if (b === B.RUIN) k.ruin++; }
         $('selName').textContent = City.fullName(t);
         const rows = [['人口', Math.round(t.pop).toLocaleString()], ['最高人口', Math.round(t.peak).toLocaleString()], ['建立于', '第 ' + t.founded + ' 年'],
             ['民居', k.house + (k.tall ? '（高楼 ' + k.tall + '）' : '')], ['农田', k.farm], ['市场', k.market], ['工坊', k.workshop], ['矿场', k.mine], ['港口', k.port], ['桥', t.bridges], ['废墟', k.ruin]];
         $('selKv').innerHTML = rows.map(r => '<span>' + r[0] + '</span><span>' + r[1] + '</span>').join('');
+        showDist();
+    }
+    const DDESC = ['最早的街巷，粉墙黛瓦', '码头与货栈，蓝灰屋顶', '烟囱林立，砖墙乌瓦', '店铺云集，朱红屋顶', '成片的民居，屋顶色因坊而异', '玻璃幕墙的高楼', '矿坑与矿工住所，锈色屋顶', '农田间的散居人家，金黄茅顶', '依山而建，石墙青瓦', '临水人家，碧色琉璃瓦', '荒废的街区，只剩断墙'];
+    function showDist() {
+        const d = selDist, box = $('selDist');
+        if (!d) { box.style.display = 'none'; return; }
+        const t = world.towns[d.town];
+        box.style.display = '';
+        $('selDName').textContent = '🏘 ' + d.name + ' · ' + City.DTYPES[d.type].n;
+        $('selDDesc').textContent = DDESC[d.type] || '';
+        const rows = [['所属', City.fullName(t)], ['人口', d.pop.toLocaleString()], ['建筑', d.bld + ' 座'], ['民居', d.houses + (d.tall ? '（高楼 ' + d.tall + '）' : '')],
+            ['工坊 / 市场', d.workshops + ' / ' + d.markets], ['矿场 / 港口', d.mines + ' / ' + d.ports], ['农田', d.farms], ['最高', d.maxLv + ' 层'], ['形成于', '第 ' + d.founded + ' 年'],
+            d.prevType >= 0 ? ['此前', City.DTYPES[d.prevType].n] : null].filter(Boolean);
+        $('selDKv').innerHTML = rows.map(r => '<span>' + r[0] + '</span><span>' + r[1] + '</span>').join('');
     }
 
     // ---------- 工具（在 3D 地面上点选） ----------
@@ -852,6 +1047,7 @@ if (typeof module !== 'undefined') module.exports = City;
             if (n) { r3d.terrainChanged(); hint('挖开了 ' + n + ' 格水道。'); }
             refreshPanels(); dirty = true;
         },
+        onInspectDistrict(d) { stopWatch(); select(world.towns[d.town], -1, d); if (r3d) r3d.focus(Math.round(d.cx), Math.round(d.cy), 34); },
         onCaption(text) { const c = $('caption'); c.textContent = text; c.style.display = 'block'; }
     };
     document.querySelectorAll('[data-tool]').forEach(b => b.onclick = () => {
@@ -870,10 +1066,13 @@ if (typeof module !== 'undefined') module.exports = City;
     function stopWatch() { if (r3d && r3d.watching) setWatch(false); }
     $('bWatch').onclick = () => setWatch(!(r3d && r3d.watching));
     $('bHome').onclick = () => { stopWatch(); if (r3d) r3d.frame(); };
+    function setOverlay(on) { if (!r3d) return; r3d.setOverlay(on); $('bDist').classList.toggle('on', on); }
+    $('bDist').onclick = () => setOverlay(!(r3d && r3d.overlay));
     window.addEventListener('keydown', e => {
         if (e.target && /INPUT|TEXTAREA|SELECT/.test(e.target.tagName)) return;
         if (e.key === ' ') { e.preventDefault(); $('bPlay').onclick(); }
         else if (e.key === 'c' || e.key === 'C') setWatch(!(r3d && r3d.watching));
+        else if (e.key === 'v' || e.key === 'V') setOverlay(!(r3d && r3d.overlay));
         else if (e.key === 'Escape') { stopWatch(); select(null, -1); }
     });
 
@@ -904,6 +1103,7 @@ if (typeof module !== 'undefined') module.exports = City;
         catch (e) { $('msg').textContent = '3D 视图启动失败：' + e.message; return; }
         $('msg').style.display = 'none';
         r3d.resize(); r3d.setWorld(world); dirty = true;
+        if (WANT_OVERLAY) setOverlay(true);
     }
     window.addEventListener('city3d-ready', init3d);
     setTimeout(() => { if (!r3d && !window.City3D) $('msg').textContent = '3D 引擎加载失败（需要联网加载 three.js）。请检查网络后刷新。'; }, 12000);
@@ -992,6 +1192,45 @@ const PAL = {
     oreRock: C3(0x7e6a96), rock: C3(0x8e877c)
 };
 const tmpC = new THREE.Color();
+
+// ---------- 分区风格：每类街区有自己的墙色/屋顶色/造型倾向，远看就能分出来 ----------
+// 顺序与 City.DTYPES 一致：老城 港区 工坊区 市集区 住宅区 高塔区 矿业区 田园区 山城 河畔区 旧墟
+const DSTY = [
+    { wall: [0xf3f0e8, 0xeae6dc], roof: [0x474c55, 0x535860], ov: 0xd9b048, pyr: 0.1, wide: 1.08 },          // 老城：粉墙黛瓦
+    { wall: [0xcfc8ba, 0xbdb5a6], roof: [0x45678e, 0x5277a0], ov: 0x3f8fd6, pyr: 0.45 },                     // 港区：蓝灰屋顶、风化木墙
+    { wall: [0xa8705a, 0x93604a], roof: [0x56403a, 0x4a3631], ov: 0xc6623a, pyr: 0.08 },                     // 工坊区：砖墙乌瓦
+    { wall: [0xf2dca4, 0xeacd8c], roof: [0xc8442c, 0xd45a36], ov: 0xe8453c, pyr: 0.6 },                      // 市集区：朱红屋顶
+    { wall: [0xeee3c8, 0xe2d5b2, 0xd6c49f], roof: null, ov: null, pyr: 0.22 },                                 // 住宅区：按坊变化
+    { wall: [0x92b6d2, 0xa6c4dc, 0x84a6c2], roof: [0x56788c, 0x4d6e80], ov: 0x52d2e6, pyr: 0.05, cap: 0x2d6a74, glass: 1 }, // 高塔区
+    { wall: [0xa59e93, 0x968f84], roof: [0x8c5634, 0x7c4b2e], ov: 0x8d6a4e, pyr: 0.15 },                     // 矿业区：锈色屋顶
+    { wall: [0xdcc69c, 0xd0b98c], roof: [0xd4b35e, 0xc7a650], ov: 0xa9c44a, pyr: 0.05 },                     // 田园区：金黄茅顶
+    { wall: [0xb3aa98, 0xa59c8a], roof: [0x5c6d58, 0x52634e], ov: 0x7f9f72, pyr: 0.2, steep: 1.3 },          // 山城：石墙青瓦
+    { wall: [0xf2f0e8, 0xe8e6de], roof: [0x3a8a68, 0x34795c], ov: 0x3fb894, pyr: 0.25 },                     // 河畔区：碧色琉璃瓦
+    { wall: [0x9a8f80, 0x8d8273], roof: [0x857a6c, 0x7a7062], ov: 0x7a736a, pyr: 0.1 }                       // 旧墟
+];
+const RES_VAR = [   // 住宅区的几种屋顶色系（相邻的住宅坊尽量不同）
+    { roof: [0xb5583c, 0xa44f36], ov: 0xe08a4a }, { roof: [0xc58c3a, 0xb47e32], ov: 0xe6c04a }, { roof: [0x6c8f56, 0x5f804c], ov: 0x8fd060 },
+    { roof: [0x8c566e, 0x7c4c62], ov: 0xc06aa8 }, { roof: [0x3e7e86, 0x356f76], ov: 0x4aa6c8 }, { roof: [0x9c6a48, 0x8d5e3e], ov: 0xc89a6a },
+    { roof: [0x6a5a8e, 0x5e5080], ov: 0x9a86e0 }
+];
+const THATCH = new THREE.Color(0xc2a05e);
+function hsl(c, dh, ds, dl) { const o = {}; c.getHSL(o); return new THREE.Color().setHSL((o.h + dh + 1) % 1, clamp(o.s + ds, 0, 1), clamp(o.l + dl, 0, 1)); }
+const palCache = new Map();
+function districtPal(d) {
+    const key = d.id * 16 + d.type, hit = palCache.get(key); if (hit) return hit;
+    const st = DSTY[d.type] || DSTY[4];
+    let roof = st.roof, ov = st.ov;
+    if (!roof) { const v = RES_VAR[(Math.imul(d.id + 7, 2654435761) >>> 16) % RES_VAR.length]; roof = v.roof; ov = v.ov; }
+    const jh = (ih(d.id, 3) - 0.5) * 0.035, jl = (ih(d.id, 5) - 0.5) * 0.08;
+    const p = {
+        wall: st.wall.map(h => hsl(new THREE.Color(h), jh * 0.5, 0, jl * 0.5)), roof: roof.map(h => hsl(new THREE.Color(h), jh, 0, jl)),
+        ov: hsl(new THREE.Color(ov), jh, 0, jl * 0.6), pyr: st.pyr, wide: st.wide || 1, steep: st.steep || 1, glass: !!st.glass, cap: st.cap ? new THREE.Color(st.cap) : null
+    };
+    p.low = p.roof[0].clone().lerp(THATCH, 0.45);
+    palCache.set(key, p);
+    return p;
+}
+
 function vary(c, i, k, amt) { const f = 1 + (rnd(i, k) - 0.5) * (amt || 0.1); return tmpC.setRGB(c.r * f, c.g * f, c.b * f); }
 
 // ---------- 几何体 ----------
@@ -1009,15 +1248,17 @@ function merge(list) {
     const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.BufferAttribute(p, 3)); g.setAttribute('normal', new THREE.BufferAttribute(nn, 3)); g.setAttribute('color', new THREE.BufferAttribute(c, 3)); return g;
 }
 
-// 实例化部件：直接写矩阵（平移 · 绕 y 旋转 · 缩放）
+// 实例化部件：直接写矩阵（平移 · 绕 y 旋转 · 缩放）；TINT 用于分区叠加层时给建筑染色
+const TINT = { c: null, k: 0 };
 class Parts {
-    constructor(scene, geo, mat, cap, shadow) { this.scene = scene; this.geo = geo; this.mat = mat; this.shadow = shadow !== false; this.n = 0; this.alloc(cap); }
+    constructor(scene, geo, mat, cap, shadow, sphere) { this.scene = scene; this.geo = geo; this.mat = mat; this.shadow = shadow !== false; this.sphere = sphere || null; this.n = 0; this.alloc(cap); }
     alloc(cap) {
         const old = this.mesh;
         const m = new THREE.InstancedMesh(this.geo, this.mat, cap);
         m.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
         m.instanceColor = new THREE.InstancedBufferAttribute(new Float32Array(cap * 3), 3); m.instanceColor.setUsage(THREE.DynamicDrawUsage);
-        m.castShadow = this.shadow; m.receiveShadow = true; m.frustumCulled = false; m.count = 0;
+        m.castShadow = this.shadow; m.receiveShadow = true; m.count = 0; m.visible = false;
+        if (this.sphere) { m.frustumCulled = true; m.boundingSphere = this.sphere; } else m.frustumCulled = false;
         if (old) { m.instanceMatrix.array.set(old.instanceMatrix.array); m.instanceColor.array.set(old.instanceColor.array); this.scene.remove(old); old.dispose(); }
         this.cap = cap; this.mesh = m; this.scene.add(m);
     }
@@ -1027,9 +1268,12 @@ class Parts {
         const c = Math.cos(ry), s = Math.sin(ry), a = this.mesh.instanceMatrix.array, o = this.n * 16;
         a[o] = c * sx; a[o + 1] = 0; a[o + 2] = -s * sx; a[o + 3] = 0; a[o + 4] = 0; a[o + 5] = sy; a[o + 6] = 0; a[o + 7] = 0;
         a[o + 8] = s * sz; a[o + 9] = 0; a[o + 10] = c * sz; a[o + 11] = 0; a[o + 12] = x; a[o + 13] = y; a[o + 14] = z; a[o + 15] = 1;
-        const ca = this.mesh.instanceColor.array, k = this.n * 3; ca[k] = col.r; ca[k + 1] = col.g; ca[k + 2] = col.b; this.n++;
+        const ca = this.mesh.instanceColor.array, k = this.n * 3;
+        if (TINT.c) { const t = TINT.c, f = TINT.k; ca[k] = col.r + (t.r - col.r) * f; ca[k + 1] = col.g + (t.g - col.g) * f; ca[k + 2] = col.b + (t.b - col.b) * f; }
+        else { ca[k] = col.r; ca[k + 1] = col.g; ca[k + 2] = col.b; }
+        this.n++;
     }
-    end() { const m = this.mesh; m.count = this.n; m.instanceMatrix.needsUpdate = true; m.instanceColor.needsUpdate = true; }
+    end() { const m = this.mesh; m.count = this.n; m.visible = this.n > 0; if (this.n) { m.instanceMatrix.needsUpdate = true; m.instanceColor.needsUpdate = true; } }
 }
 
 // ---------- 着色器 ----------
@@ -1113,15 +1357,27 @@ window.City3D = {
         const HOR = new THREE.Color(0xd9dfcf), ZEN = new THREE.Color(0x5d93c6);
         scene.background = HOR.clone();
         scene.fog = new THREE.Fog(HOR.getHex(), 150, 420);
-        const camera = new THREE.PerspectiveCamera(42, 1, 0.3, 2400);
+        const camera = new THREE.PerspectiveCamera(42, 1, 0.3, 5000);
 
         // 光：天光 + 太阳 + 补光（软阴影）
         scene.add(new THREE.HemisphereLight(0xc6d8ec, 0x6f6a52, 1.25));
         const sunDir = new THREE.Vector3(-0.55, 0.78, 0.32).normalize();
         const sun = new THREE.DirectionalLight(0xfff0d4, 2.1);
-        sun.position.copy(sunDir).multiplyScalar(160); sun.castShadow = true;
+        sun.position.copy(sunDir).multiplyScalar(300); sun.castShadow = true;
         sun.shadow.mapSize.set(2048, 2048);
-        Object.assign(sun.shadow.camera, { left: -105, right: 105, top: 90, bottom: -90, near: 20, far: 360 });
+        // 阴影相机跟着镜头走（地图大了，一张阴影图盖不住全图的细节）
+        Object.assign(sun.shadow.camera, { left: -120, right: 120, top: 120, bottom: -120, near: 10, far: 700 });
+        const SH = { half: 0, cx: 1e9, cz: 1e9 };
+        function updateShadow(R) {
+            const want = clamp(R * 0.95 + 22, 34, 240), half = Math.pow(1.25, Math.round(Math.log(want) / Math.log(1.25)));
+            const q = half / 5, cx = Math.round(CAM.fx / q) * q, cz = Math.round(CAM.fz / q) * q;
+            if (half === SH.half && cx === SH.cx && cz === SH.cz) return;
+            SH.half = half; SH.cx = cx; SH.cz = cz;
+            sun.target.position.set(cx, 0, cz); sun.position.set(cx, 0, cz).addScaledVector(sunDir, 320);
+            const c = sun.shadow.camera; c.left = -half; c.right = half; c.top = half; c.bottom = -half; c.updateProjectionMatrix();
+            sun.shadow.normalBias = 0.02 + half / 4000;
+            renderer.shadowMap.needsUpdate = true;
+        }
         sun.shadow.bias = -0.0004; sun.shadow.normalBias = 0.03; sun.shadow.radius = 3;
         scene.add(sun); scene.add(sun.target);
         const fill = new THREE.DirectionalLight(0xbfd0e0, 0.35); fill.position.set(60, 40, -50); scene.add(fill);
@@ -1160,7 +1416,7 @@ window.City3D = {
         };
         const mkWater = river => new THREE.ShaderMaterial({ uniforms: THREE.UniformsUtils.merge([THREE.UniformsLib.fog, waterU]), vertexShader: WATER_VS, fragmentShader: WATER_FS, fog: true });
         const seaMat = mkWater(0); seaMat.uniforms.uDepth.value = depthTex;
-        const sea = new THREE.Mesh(new THREE.PlaneGeometry(2400, 2400), seaMat); sea.rotation.x = -Math.PI / 2; scene.add(sea);
+        const sea = new THREE.Mesh(new THREE.PlaneGeometry(9000, 9000), seaMat); sea.rotation.x = -Math.PI / 2; scene.add(sea);
         const rivMat = mkWater(1); rivMat.uniforms.uRiver.value = 1; rivMat.uniforms.uDepth.value = depthTex;
         rivMat.polygonOffset = true; rivMat.polygonOffsetFactor = -1; rivMat.polygonOffsetUnits = -1;
         const rivGeo = new THREE.BufferGeometry();
@@ -1173,14 +1429,33 @@ window.City3D = {
         const pyrG = flat(new THREE.ConeGeometry(Math.SQRT1_2, 1, 4, 1).rotateY(Math.PI / 4).translate(0, 0.5, 0));
         const coneG = flat(new THREE.ConeGeometry(0.5, 1, 7, 1).translate(0, 0.5, 0));
         const rockG = flat(new THREE.DodecahedronGeometry(0.5, 0));
-        const P = {
-            body: new Parts(scene, boxG, lam(), 4096), win: new Parts(scene, boxG, windowed(lam()), 2048), gable: new Parts(scene, gableGeo(), lam(), 4096),
-            pyr: new Parts(scene, pyrG, lam(), 1024), cone: new Parts(scene, coneG, lam(), 512), rock: new Parts(scene, rockG, lam(), 1024, false)
-        };
+        // 分块：每块 40×40 格各有一套实例网格，可视锥剔除，变化时只重建该块
+        const CH = 40, NCX = Math.ceil(W / CH), NCZ = Math.ceil(H / CH);
+        const matBody = lam(), matWin = windowed(lam()), matRock = lam();
         const treeMat = new THREE.MeshLambertMaterial({ color: 0xffffff, vertexColors: true });
         const decG = merge([colored(new THREE.CylinderGeometry(0.045, 0.065, 0.36, 5).translate(0, 0.18, 0), 0x6b4a32), colored(new THREE.IcosahedronGeometry(0.27, 0).scale(1, 1.12, 1).translate(0, 0.52, 0), 0x5f8a3e)]);
         const pineG = merge([colored(new THREE.CylinderGeometry(0.04, 0.055, 0.3, 5).translate(0, 0.15, 0), 0x6b4a32), colored(new THREE.ConeGeometry(0.25, 0.52, 6).translate(0, 0.46, 0), 0x3d6440), colored(new THREE.ConeGeometry(0.18, 0.4, 6).translate(0, 0.74, 0), 0x47704a)]);
-        const T = { dec: new Parts(scene, decG, treeMat, 4096), pine: new Parts(scene, pineG, treeMat, 4096), rock: new Parts(scene, rockG, lam(), 1024, false) };
+        const gabG = gableGeo();
+        const chunks = [], chunkOf = new Int16Array(N);
+        for (let cz = 0; cz < NCZ; cz++) for (let cx = 0; cx < NCX; cx++) {
+            const x0 = cx * CH, y0 = cz * CH, x1 = Math.min(W, x0 + CH) - 1, y1 = Math.min(H, y0 + CH) - 1, id = chunks.length;
+            const sph = new THREE.Sphere(new THREE.Vector3(wx((x0 + x1) / 2), 6, wz((y0 + y1) / 2)), Math.hypot((x1 - x0) / 2 + 3, (y1 - y0) / 2 + 3, 14));
+            const ch = { id, x0, y0, x1, y1, bD: true, tD: true, xD: false,
+                P: { body: new Parts(scene, boxG, matBody, 64, true, sph), win: new Parts(scene, boxG, matWin, 32, true, sph), gable: new Parts(scene, gabG, matBody, 64, true, sph),
+                     pyr: new Parts(scene, pyrG, matBody, 16, true, sph), cone: new Parts(scene, coneG, matBody, 8, true, sph), rock: new Parts(scene, rockG, matRock, 16, false, sph) },
+                T: { dec: new Parts(scene, decG, treeMat, 64, true, sph), pine: new Parts(scene, pineG, treeMat, 64, true, sph), rock: new Parts(scene, rockG, matRock, 16, false, sph) } };
+            chunks.push(ch);
+            for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) chunkOf[y * W + x] = id;
+        }
+        let P = chunks[0].P, T = chunks[0].T;      // 当前正在重建的块
+
+        // 分区叠加层：每格一个像素的贴图盖在地面上
+        const ovData = new Uint8Array(N * 4);
+        const ovTex = new THREE.DataTexture(ovData, W, H, THREE.RGBAFormat);
+        ovTex.magFilter = THREE.NearestFilter; ovTex.minFilter = THREE.LinearFilter; ovTex.colorSpace = THREE.SRGBColorSpace;
+        const ovMesh = new THREE.Mesh(geo, new THREE.MeshBasicMaterial({ map: ovTex, transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2, fog: false }));
+        ovMesh.visible = false; ovMesh.renderOrder = 3; scene.add(ovMesh);
+        let overlay = false, ovVer = -1;
 
         // 悬停高亮与选中光圈
         const HL = 5;
@@ -1194,8 +1469,8 @@ window.City3D = {
         let flash = null;
 
         // ---------- 世界数据 ----------
-        let world = null, selected = null, preview = null;
-        const sig = new Uint32Array(N), pend = new Uint8Array(N);
+        let world = null, selected = null, selectedD = null, preview = null;
+        const sig = new Uint32Array(N), pend = new Uint8Array(N), repaint = new Uint8Array(N);
         function landE(h) { return 0.3 + Math.max(0, h - 0.3) * 8.5 + Math.max(0, h - 0.6) ** 2 * 60; }
         function seaE(h) { return Math.max(-4, -0.45 - (0.3 - h) * 14); }
         const hAt = (tx, ty) => bil(terrE, tx, ty);
@@ -1268,7 +1543,7 @@ window.City3D = {
         function paintBase(x0, y0, x1, y1) {
             x0 = clamp(x0, 0, W - 1); y0 = clamp(y0, 0, H - 1); x1 = clamp(x1, 0, W - 1); y1 = clamp(y1, 0, H - 1);
             const d = baseImg.data, hg = world.height, fe = world.fert;
-            for (let i = 0; i < N; i++) forF[i] = world.forest[i];
+            if (!paintBase.noCopy) for (let i = 0; i < N; i++) forF[i] = world.forest[i];
             for (let py = y0 * PX; py < (y1 + 1) * PX; py++) {
                 const ty = (py + 0.5) / PX - 0.5;
                 for (let px = x0 * PX; px < (x1 + 1) * PX; px++) {
@@ -1337,14 +1612,20 @@ window.City3D = {
                 const n = 2 + ((world.ore[i] / 255) * 9) | 0;
                 for (let k = 0; k < n; k++) { tctx.fillStyle = css(k % 3 ? G.ore : G.oreDark, 0.55); tctx.fillRect(X + rnd(i, k + 30) * (PX - 2), Y + rnd(i, k + 60) * (PX - 2), 1.2, 1.2); }
             }
-            if (selected && b && world.owner[i] === selected.id) { tctx.fillStyle = 'rgba(78,205,196,0.32)'; tctx.fillRect(X, Y, PX, PX); }
+            if (isSel(i)) { tctx.fillStyle = selectedD ? 'rgba(255,214,110,0.34)' : 'rgba(78,205,196,0.32)'; tctx.fillRect(X, Y, PX, PX); }
+            const ck = chunkOf[i]; if (ck >= 0) chunks[ck].xD = true;
         }
+        function isSel(i) { const b = world.build[i]; if (!b) return false; if (selectedD) return world.district[i] === selectedD.id; return !!(selected && world.owner[i] === selected.id); }
         function tileSig(i) {
             const b = world.build[i], o = world.owner[i];
             return b | (Math.min(31, world.level[i]) << 4) | (world.forest[i] << 9) | ((world.ore[i] >> 5) << 10) | (world.water[i] << 13)
                 | ((b === B.ROAD && (isCity(i) || world.vertical) ? 1 : 0) << 15) | ((b === B.RUIN ? Math.min(3, world.ruinAge[i] / 25 | 0) : 0) << 16)
-                | ((selected && b && o === selected.id ? 1 : 0) << 18) | ((preview && preview.has(i) ? 1 : 0) << 19);
+                | ((isSel(i) ? 1 : 0) << 18) | ((preview && preview.has(i) ? 1 : 0) << 19) | (distSig(i) << 20);
         }
+
+        function distSig(i) { const k = world.district[i]; if (k < 0) return 0; const d = world.districts[k]; return ((d.id * 13 + d.type * 7 + 1) & 1023); }
+        const DEF_PAL = { wall: PAL.plaster, roof: PAL.tile, low: null, pyr: 0.25, wide: 1, steep: 1, glass: false, cap: null, ov: new THREE.Color(0x888888) };
+        function palAt(i) { const k = world.district[i]; return k >= 0 ? districtPal(world.districts[k]) : DEF_PAL; }
 
         // ---------- 建筑 ----------
         const DIRS = [[1, 0], [-1, 0], [0, 1], [0, -1]];
@@ -1354,51 +1635,62 @@ window.City3D = {
             return rnd(i, 9) < 0.5 ? 0 : Math.PI / 2;
         }
         function gable(x, y, z, ry, w, h, d, col) { P.gable.add(x, y, z, ry, w, h, d, col); }
-        function buildBuildings() {
+        function buildBuildings(ch) {
+            P = ch.P;
             for (const k in P) P[k].begin();
             const wd = world;
-            for (let i = 0; i < N; i++) {
+            for (let ty = ch.y0; ty <= ch.y1; ty++) for (let tx = ch.x0; tx <= ch.x1; tx++) {
+                const i = ty * W + tx;
                 const b = wd.build[i]; if (!b || b === B.ROAD || b === B.FARM) continue;
-                const tx = i % W, ty = (i / W) | 0, lv = wd.level[i];
+                const lv = wd.level[i];
                 let x = wx(tx), z = wz(ty);
                 const g = hAt(tx, ty);
                 const r1 = rnd(i, 1), r2 = rnd(i, 2), r3 = rnd(i, 3);
+                const dp = palAt(i);
+                TINT.c = overlay && dp !== DEF_PAL ? dp.ov : null; TINT.k = 0.5;
+                const wallC = k => vary(dp.wall[(k * dp.wall.length) | 0], i, 4, 0.08);
+                const roofC = k => vary(dp.roof[(k * dp.roof.length) | 0], i, 5, 0.1);
                 if (b === B.HOUSE) {
                     let ry = facing(i);
                     if (lv <= 2) {
                         ry += (r1 - 0.5) * 0.35; x += (r2 - 0.5) * 0.18; z += (r3 - 0.5) * 0.18;
-                        const w = lv === 1 ? 0.46 + r2 * 0.12 : 0.6 + r2 * 0.1, d = lv === 1 ? 0.55 + r3 * 0.1 : 0.66, hb = lv === 1 ? 0.36 : 0.62;
-                        P.body.add(x, g - 0.3, z, ry, w, hb + 0.3, d, vary(PAL.plaster[(r1 * 4) | 0], i, 4, 0.08));
-                        const rc = lv === 1 ? PAL.thatch[(r3 * 2) | 0] : PAL.shingle[(r3 * 2) | 0];
-                        gable(x, g + hb, z, ry, w + 0.12, lv === 1 ? 0.3 : 0.34, d + 0.1, vary(rc, i, 5, 0.1));
+                        const w = (lv === 1 ? 0.46 + r2 * 0.12 : 0.6 + r2 * 0.1) * dp.wide, d = lv === 1 ? 0.55 + r3 * 0.1 : 0.66, hb = lv === 1 ? 0.36 : 0.62;
+                        P.body.add(x, g - 0.3, z, ry, w, hb + 0.3, d, dp === DEF_PAL ? vary(PAL.plaster[(r1 * 4) | 0], i, 4, 0.08) : wallC(r1));
+                        const rc = dp === DEF_PAL ? (lv === 1 ? vary(PAL.thatch[(r3 * 2) | 0], i, 5, 0.1) : vary(PAL.shingle[(r3 * 2) | 0], i, 5, 0.1)) : lv === 1 ? vary(dp.low, i, 5, 0.1) : roofC(r3);
+                        gable(x, g + hb, z, ry, w + 0.12, (lv === 1 ? 0.3 : 0.34) * dp.steep, d + 0.1, rc);
                     } else if (lv <= 4) {
-                        const hb = lv === 3 ? 0.95 : 1.3, w = 0.8, d = 0.78;
-                        P.win.add(x, g - 0.25, z, ry, w, hb + 0.25, d, vary(r1 < 0.3 ? PAL.stone[(r2 * 2) | 0] : PAL.plaster[(r2 * 4) | 0], i, 4, 0.08));
-                        const rc = r3 < 0.6 ? PAL.tile[(r1 * 3) | 0] : PAL.slate[(r1 * 2) | 0];
-                        if (r2 < 0.75) gable(x, g + hb, z, ry, w + 0.08, 0.36, d + 0.06, vary(rc, i, 5, 0.1));
-                        else P.pyr.add(x, g + hb, z, ry, w + 0.08, 0.42, d + 0.08, vary(rc, i, 5, 0.1));
+                        const hb = lv === 3 ? 0.95 : 1.3, w = 0.8 * Math.min(1.1, dp.wide), d = 0.78;
+                        P.win.add(x, g - 0.25, z, ry, w, hb + 0.25, d, dp === DEF_PAL ? vary(r1 < 0.3 ? PAL.stone[(r2 * 2) | 0] : PAL.plaster[(r2 * 4) | 0], i, 4, 0.08) : wallC(r2));
+                        const rc = dp === DEF_PAL ? vary(r3 < 0.6 ? PAL.tile[(r1 * 3) | 0] : PAL.slate[(r1 * 2) | 0], i, 5, 0.1) : roofC(r1);
+                        if (r2 >= dp.pyr) gable(x, g + hb, z, ry, w + 0.08, 0.36 * dp.steep, d + 0.06, rc);
+                        else P.pyr.add(x, g + hb, z, ry, w + 0.08, 0.42 * dp.steep, d + 0.08, rc);
                     } else {
-                        const hb = 0.4 + lv * FLOOR, col = vary(PAL.tower[(r1 * PAL.tower.length) | 0], i, 4, 0.06);
-                        if (lv >= 9) {
+                        const hb = 0.4 + lv * FLOOR;
+                        let col = vary(PAL.tower[(r1 * PAL.tower.length) | 0], i, 4, 0.06);
+                        if (dp.glass) col = wallC(r1); else if (dp !== DEF_PAL) col = tmpC.copy(col).lerp(dp.wall[0], 0.3).lerp(dp.roof[(r3 * dp.roof.length) | 0], 0.3);
+                        col = col.clone();
+                        // 楼顶用街区的屋顶色：从高处俯瞰时最显眼
+                        const cap = dp.cap || (dp === DEF_PAL ? PAL.cap : roofC(r3).clone());
+                        if (lv >= (dp.glass ? 7 : 9)) {
                             const pod = 3 * FLOOR + 0.12;
-                            P.win.add(x, g - 0.2, z, ry, 0.88, pod + 0.2, 0.88, col);
-                            const w = 0.62 - Math.min(0.12, (lv - 9) * 0.01);
+                            P.win.add(x, g - 0.2, z, ry, 0.88, pod + 0.2, 0.88, dp.glass ? tmpC.copy(col).multiplyScalar(0.86) : col);
+                            const w = (dp.glass ? 0.56 : 0.62) - Math.min(0.12, (lv - 9) * 0.01);
                             P.win.add(x, g + pod - 0.01, z, ry, w, hb - pod, w, tmpC.copy(col).multiplyScalar(0.94));
-                            P.body.add(x, g + hb, z, ry, w + 0.05, 0.08, w + 0.05, PAL.cap);
-                            if (r2 < 0.45) P.body.add(x + (r3 - 0.5) * 0.2, g + hb + 0.08, z, ry, 0.22, 0.22, 0.26, PAL.cap);
-                            else if (r2 > 0.82 && lv >= 13) P.pyr.add(x, g + hb + 0.08, z, ry, 0.3, 0.9, 0.3, PAL.slate[0]);
+                            P.body.add(x, g + hb, z, ry, w + 0.05, 0.08, w + 0.05, cap);
+                            if (r2 < 0.45) P.body.add(x + (r3 - 0.5) * 0.2, g + hb + 0.08, z, ry, 0.22, 0.22, 0.26, cap);
+                            else if (r2 > 0.82 && lv >= 13) P.pyr.add(x, g + hb + 0.08, z, ry, 0.3, 0.9, 0.3, dp === DEF_PAL ? PAL.slate[0] : dp.roof[0]);
                         } else {
                             const w = 0.78;
                             P.win.add(x, g - 0.2, z, ry, w, hb + 0.2, w, col);
-                            if (r2 < 0.5) gable(x, g + hb, z, ry, w + 0.06, 0.32, w + 0.06, vary(PAL.tile[(r3 * 3) | 0], i, 5, 0.1));
-                            else P.body.add(x, g + hb, z, ry, w + 0.04, 0.07, w + 0.04, PAL.cap);
+                            if (r2 < 0.5 && !dp.glass) gable(x, g + hb, z, ry, w + 0.06, 0.32 * dp.steep, w + 0.06, dp === DEF_PAL ? vary(PAL.tile[(r3 * 3) | 0], i, 5, 0.1) : roofC(r3));
+                            else P.body.add(x, g + hb, z, ry, w + 0.04, 0.07, w + 0.04, cap);
                         }
                     }
                 } else if (b === B.WORKSHOP) {
                     const ry = facing(i), hb = 0.48 + Math.min(lv, 8) * 0.07, c = Math.cos(ry), s = Math.sin(ry);
                     const body = lv >= 4 ? P.win : P.body;
                     body.add(x, g - 0.25, z, ry, 0.82, hb + 0.25, 0.64, vary(PAL.brick[(r1 * 2) | 0], i, 4, 0.08));
-                    gable(x, g + hb, z, ry, 0.88, 0.28, 0.7, PAL.soot);
+                    gable(x, g + hb, z, ry, 0.88, 0.28, 0.7, dp === DEF_PAL ? PAL.soot : tmpC.copy(PAL.soot).lerp(dp.roof[0], 0.35));
                     P.body.add(x + c * 0.26 + s * 0.18, g, z - s * 0.26 + c * 0.18, ry, 0.12, hb + 0.45 + Math.min(lv, 6) * 0.08, 0.12, PAL.chimney);
                     if (lv >= 3) { body.add(x - c * 0.05 - s * 0.32, g - 0.2, z + s * 0.05 - c * 0.32, ry, 0.5, hb * 0.7 + 0.2, 0.3, vary(PAL.brick[1], i, 6, 0.1)); }
                 } else if (b === B.MARKET) {
@@ -1413,8 +1705,8 @@ window.City3D = {
                     } else {
                         const hb = 0.4 + Math.min(lv, 8) * 0.12;
                         P.body.add(x, g - 0.2, z, 0, 0.94, 0.28, 0.94, PAL.stone[1]);
-                        P.win.add(x, g + 0.05, z, 0, 0.78, hb, 0.78, PAL.hall);
-                        P.pyr.add(x, g + 0.05 + hb, z, 0, 0.9, 0.45 + lv * 0.03, 0.9, vary(PAL.tile[0], i, 5, 0.08));
+                        P.win.add(x, g + 0.05, z, 0, 0.78, hb, 0.78, dp === DEF_PAL ? PAL.hall : tmpC.copy(PAL.hall).lerp(dp.wall[0], 0.5));
+                        P.pyr.add(x, g + 0.05 + hb, z, 0, 0.9, 0.45 + lv * 0.03, 0.9, dp === DEF_PAL ? vary(PAL.tile[0], i, 5, 0.08) : roofC(0));
                     }
                 } else if (b === B.MINE) {
                     P.cone.add(x + 0.18, g - 0.05, z + 0.12, r1 * 6, 0.55, 0.32, 0.55, PAL.spoil);
@@ -1427,7 +1719,7 @@ window.City3D = {
                     for (const [ax, ay] of DIRS) { const nx = tx + ax, ny = ty + ay; if (nx >= 0 && ny >= 0 && nx < W && ny < H && wd.water[ny * W + nx] === SEA) { dx = ax; dy = ay; break; } }
                     const ry = dx ? Math.PI / 2 : 0;
                     P.body.add(x - dx * 0.12, g - 0.25, z - dy * 0.12, ry, 0.62, 0.72, 0.5, PAL.timberL);
-                    gable(x - dx * 0.12, g + 0.47, z - dy * 0.12, ry, 0.68, 0.3, 0.56, vary(PAL.shingle[0], i, 5));
+                    gable(x - dx * 0.12, g + 0.47, z - dy * 0.12, ry, 0.68, 0.3, 0.56, dp === DEF_PAL ? vary(PAL.shingle[0], i, 5) : roofC(r1));
                     const deck = Math.max(0.16, g * 0.5);
                     P.body.add(x + dx * 0.95, -0.4, z + dy * 0.95, ry + Math.PI / 2, 1.3, deck + 0.4, 0.28, PAL.bridgeW);
                     const bx = x + dx * 1.2 + dy * 0.3, bz = z + dy * 1.2 + dx * 0.3;
@@ -1441,6 +1733,7 @@ window.City3D = {
                     if (r1 > 0.4) P.body.add(x + 0.22, g - 0.2, z + 0.1, 0, 0.08, 0.2 + 0.18 * k, 0.32, c);
                     P.rock.add(x + 0.1, g + 0.02, z + 0.12, r2 * 6, 0.22, 0.12, 0.2, c);
                 } else if (b === B.BRIDGE) {
+                    TINT.c = null;
                     const ew = (tx > 0 && !wd.water[i - 1]) || (tx < W - 1 && !wd.water[i + 1]) || (tx > 0 && roadLike(wd.build[i - 1])) || (tx < W - 1 && roadLike(wd.build[i + 1]));
                     const along = ew ? Math.PI / 2 : 0;
                     const ends = ew ? [hAt(tx - 1, ty), hAt(tx + 1, ty)] : [hAt(tx, ty - 1), hAt(tx, ty + 1)];
@@ -1453,14 +1746,17 @@ window.City3D = {
                     P.body.add(x, wl[i] - 0.6, z, along, 0.3, top - wl[i] + 0.5, 0.18, c);
                 }
             }
+            TINT.c = null;
             for (const k in P) P[k].end();
         }
 
         // 树与岩石
-        function buildTrees() {
+        function buildTrees(ch) {
+            T = ch.T;
             T.dec.begin(); T.pine.begin(); T.rock.begin();
             const wd = world, col = new THREE.Color();
-            for (let i = 0; i < N; i++) {
+            for (let ty0 = ch.y0; ty0 <= ch.y1; ty0++) for (let tx0 = ch.x0; tx0 <= ch.x1; tx0++) {
+                const i = ty0 * W + tx0;
                 if (wd.water[i]) continue;
                 const b = wd.build[i], tx = i % W, ty = (i / W) | 0, h = wd.height[i];
                 let n = 0;
@@ -1487,26 +1783,44 @@ window.City3D = {
             T.dec.end(); T.pine.end(); T.rock.end();
         }
 
-        // ---------- 增量刷新 ----------
-        let treesDirty = true, buildDirty = true, texDirty = false;
+        // ---------- 增量刷新（按块） ----------
+        let texFull = true;
+        const scratch = document.createElement('canvas'), sctx = scratch.getContext('2d'), scratchTex = new THREE.Texture(scratch);
+        const upPos = new THREE.Vector2();
+        function markB(i) { const c = chunks[chunkOf[i]]; c.bD = true; }
         function scan(force) {
             let changed = 0;
+            const wd = world;
             for (let i = 0; i < N; i++) {
                 const s = tileSig(i);
                 if (force || s !== sig[i]) {
                     const o = sig[i];
-                    if (force || ((o ^ s) & 0x7E00) || (((o & 15) === 0) !== ((s & 15) === 0)) || ((o & 15) === B.FARM) !== ((s & 15) === B.FARM)) treesDirty = true;
+                    const ch = chunks[chunkOf[i]];
+                    if (force || ((o ^ s) & 0x7E00) || (((o & 15) === 0) !== ((s & 15) === 0)) || ((o & 15) === B.FARM) !== ((s & 15) === B.FARM)) ch.tD = true;
+                    // 建筑外观相关的变化：本块 + 邻格所在块（朝向、桥向看邻居）
+                    if (force || ((o ^ s) & 0x3FF3E1FF)) {
+                        ch.bD = true;
+                        const x = i % W, y = (i / W) | 0;
+                        if (x % CH === 0 && x > 0) markB(i - 1); if (x % CH === CH - 1 && x < W - 1) markB(i + 1);
+                        if (y % CH === 0 && y > 0) markB(i - W); if (y % CH === CH - 1 && y < H - 1) markB(i + W);
+                    }
                     if ((o ^ s) & 0x6200) pend[i] = 2; else if (!pend[i]) pend[i] = 1;
                     sig[i] = s; changed++;
                 }
             }
-            if (!changed) return;
-            buildDirty = true; texDirty = true;
-            // 森林/水变了的格子：重画底图（含邻居，因为颜色有抖动）
-            let bx0 = W, by0 = H, bx1 = -1, by1 = -1;
-            for (let i = 0; i < N; i++) if (pend[i] === 2) { const x = i % W, y = (i / W) | 0; bx0 = Math.min(bx0, x - 1); by0 = Math.min(by0, y - 1); bx1 = Math.max(bx1, x + 1); by1 = Math.max(by1, y + 1); }
-            if (bx1 >= 0 && !force) paintBase(bx0, by0, bx1, by1);
-            if (force) { tctx.drawImage(baseCanvas, 0, 0); for (let i = 0; i < N; i++) drawTile(i, true); pend.fill(0); return; }
+            if (!changed) return 0;
+            // 森林/水变了的格子：只重画它和周围一圈的底图（逐格，而不是一个大包围盒）
+            if (!force) {
+                const rp = [];
+                for (let i = 0; i < N; i++) if (pend[i] === 2) { const x = i % W, y = (i / W) | 0; for (let yy = y - 1; yy <= y + 1; yy++) for (let xx = x - 1; xx <= x + 1; xx++) { if (xx < 0 || yy < 0 || xx >= W || yy >= H) continue; const j = yy * W + xx; if (!repaint[j]) { repaint[j] = 1; rp.push(j); } } }
+                if (rp.length) {
+                    for (let i = 0; i < N; i++) forF[i] = world.forest[i];
+                    paintBase.noCopy = true;
+                    for (const j of rp) { repaint[j] = 0; const x = j % W, y = (j / W) | 0; paintBase(x, y, x, y); if (!pend[j]) pend[j] = 1; }
+                    paintBase.noCopy = false;
+                }
+            }
+            if (force) { tctx.drawImage(baseCanvas, 0, 0); for (let i = 0; i < N; i++) drawTile(i, true); pend.fill(0); texFull = true; return changed; }
             for (let i = 0; i < N; i++) {
                 if (!pend[i]) continue;
                 const x = i % W, y = (i / W) | 0;
@@ -1515,19 +1829,60 @@ window.City3D = {
                 if (y > 0 && !pend[i - W]) drawTile(i - W); if (y < H - 1 && !pend[i + W]) drawTile(i + W);
             }
             pend.fill(0);
+            return changed;
         }
+        // 只把改动过的块上传到显卡（整张 2560×1600 贴图每次全传太慢）
+        function uploadTex() {
+            const dirty = chunks.filter(c => c.xD);
+            if (!dirty.length && !texFull) return;
+            const props = renderer.properties.get(tex);
+            if (texFull || !props.__webglTexture || dirty.length > chunks.length * 0.85) { tex.needsUpdate = true; texFull = false; for (const c of chunks) c.xD = false; return; }
+            for (let k = 0; k < dirty.length; k++) {
+                const c = dirty[k], X = c.x0 * PX, Y = c.y0 * PX, w = (c.x1 - c.x0 + 1) * PX, h = (c.y1 - c.y0 + 1) * PX;
+                if (scratch.width !== w || scratch.height !== h) { scratch.width = w; scratch.height = h; }
+                sctx.drawImage(texCanvas, X, Y, w, h, 0, 0, w, h);
+                upPos.set(X, TH - Y - h);
+                tex.generateMipmaps = k === dirty.length - 1;
+                renderer.copyTextureToTexture(upPos, scratchTex, tex);
+                c.xD = false;
+            }
+            tex.generateMipmaps = true;
+        }
+        function updateOverlay() {
+            if (!overlay || !world) return;
+            const dd = world.district, ds = world.districts;
+            for (let i = 0; i < N; i++) {
+                const k = dd[i], ty = (i / W) | 0, o = ((H - 1 - ty) * W + (i % W)) * 4;
+                if (k < 0) { ovData[o + 3] = 0; continue; }
+                const c = districtPal(ds[k]).ov, x = i % W;
+                const edge = (x > 0 && dd[i - 1] !== k) || (x < W - 1 && dd[i + 1] !== k) || (ty > 0 && dd[i - W] !== k) || (ty < H - 1 && dd[i + W] !== k);
+                const f = edge ? 0.55 : 1;
+                ovData[o] = Math.round(Math.pow(c.r, 1 / 2.2) * 255 * f); ovData[o + 1] = Math.round(Math.pow(c.g, 1 / 2.2) * 255 * f); ovData[o + 2] = Math.round(Math.pow(c.b, 1 / 2.2) * 255 * f);
+                ovData[o + 3] = edge ? 235 : 150;
+            }
+            ovTex.needsUpdate = true;
+        }
+        const perf = { lastUpdateMs: 0, chunksRebuilt: 0 };
         function refresh(force) {
             if (!world) return;
+            const t0 = performance.now();
             scan(force);
-            if (buildDirty) buildBuildings();
-            if (treesDirty) buildTrees();
-            if (buildDirty || treesDirty) renderer.shadowMap.needsUpdate = true;
-            buildDirty = false; treesDirty = false;
-            if (texDirty) { tex.needsUpdate = true; texDirty = false; }
+            const t1 = performance.now();
+            let nb = 0, any = false;
+            for (const c of chunks) {
+                if (c.bD) { buildBuildings(c); c.bD = false; nb++; any = true; }
+                if (c.tD) { buildTrees(c); c.tD = false; any = true; }
+            }
+            if (any) renderer.shadowMap.needsUpdate = true;
+            const t2 = performance.now();
+            uploadTex();
+            perf.scan = t1 - t0; perf.build = t2 - t1; perf.tex = performance.now() - t2;
+            if (overlay && (ovVer !== world.distVersion || nb)) { updateOverlay(); ovVer = world.distVersion; }
+            perf.lastUpdateMs = performance.now() - t0; perf.chunksRebuilt = nb;
         }
 
         // ---------- 镜头（对数缩放；越远越俯视） ----------
-        const RMIN = 6, RMAX = 210;
+        const RMIN = 6, RMAX = 420;
         const CAM = { fx: 0, fz: 0, tfx: 0, tfz: 0, fy: 0, yaw: 0.65, tyaw: 0.65, po: 0, tpo: 0, t: 0.95, tt: 0.95, lastInput: -1e9, intro: true };
         const tFromR = r => clamp(Math.log(r / RMIN) / Math.log(RMAX / RMIN), 0, 1);
         const radius = t => RMIN * Math.pow(RMAX / RMIN, t);
@@ -1539,7 +1894,7 @@ window.City3D = {
             if (!n) { x0 = y0 = 0; x1 = W - 1; y1 = H - 1; }
             const ext = Math.max(x1 - x0, (y1 - y0) * 1.4) + 16;
             CAM.tfx = wx((x0 + x1) / 2); CAM.tfz = wz((y0 + y1) / 2) + 2;
-            CAM.tt = tFromR(clamp(ext * 1.05, 55, 150)); CAM.tyaw = CAM.yaw + 0; CAM.tpo = 0;
+            CAM.tt = tFromR(clamp(ext * 1.05, 55, 330)); CAM.tyaw = CAM.yaw + 0; CAM.tpo = 0;
         }
         function updateCamera(dt) {
             const kF = 1 - Math.exp(-dt * (CAM.intro ? 1.1 : 4.5)), kA = 1 - Math.exp(-dt * 7), kT = 1 - Math.exp(-dt * (CAM.intro ? 1.1 : 6));
@@ -1556,7 +1911,7 @@ window.City3D = {
             const floor = Math.max(0, sAt(tX(px), tY(pz))) + 1.2; if (py < floor) py = floor;
             camera.position.set(px, py, pz);
             camera.lookAt(CAM.fx, CAM.fy + 0.4, CAM.fz);
-            camera.near = clamp(R * 0.01, 0.1, 2); camera.far = 2400; camera.updateProjectionMatrix();
+            camera.near = clamp(R * 0.01, 0.1, 3); camera.far = 5000; camera.updateProjectionMatrix();
             sky.position.copy(camera.position);
             scene.fog.near = R * 1.1 + 40; scene.fog.far = R * 2.6 + 260;
             return R;
@@ -1671,7 +2026,10 @@ window.City3D = {
         function travel(cx, cy) { const p = groundHit(cx, cy); if (p) { flyTo(p.x, p.z); if (CAM.tt > tFromR(30)) CAM.tt = Math.max(tFromR(30), CAM.tt - 0.16); } }
         function pick(cx, cy) {
             const r = el.getBoundingClientRect(), mx = cx - r.left, my = cy - r.top;
-            for (const L of labelRects) if (mx >= L.x0 && mx <= L.x1 && my >= L.y0 && my <= L.y1) { hooks.onInspect(L.t.y * W + L.t.x, L.t); return; }
+            for (const L of labelRects) if (mx >= L.x0 && mx <= L.x1 && my >= L.y0 && my <= L.y1) {
+                if (L.d) { hooks.onInspectDistrict && hooks.onInspectDistrict(L.d); return; }
+                hooks.onInspect(L.t.y * W + L.t.x, L.t); return;
+            }
             if (hooks.getTool() !== 'look') return;
             const i = tileAt(cx, cy); hooks.onInspect(i, null);
         }
@@ -1722,8 +2080,8 @@ window.City3D = {
             const list = world.towns.slice().sort((a, b) => rank(a) - rank(b) || b.pop - a.pop);
             lctx.textAlign = 'center'; lctx.textBaseline = 'middle';
             for (const t of list) {
-                if (t.status === 'abandoned' && R > 70 && t !== selected) continue;
-                if (t.status === 'village' && R > 150 && t !== selected) continue;
+                if (t.status === 'abandoned' && R > 90 && t !== selected) continue;
+                if (t.status === 'village' && R > 230 && t !== selected) continue;
                 v3.set(wx(t.x), townTop(t), wz(t.y)).project(camera);
                 if (v3.z > 1 || v3.x < -1.1 || v3.x > 1.1 || v3.y < -1.1 || v3.y > 1.1) continue;
                 const sx = (v3.x + 1) / 2 * w, sy = (1 - v3.y) / 2 * h;
@@ -1744,6 +2102,39 @@ window.City3D = {
                 lctx.fillStyle = t.status === 'abandoned' ? '#a39c92' : big ? '#ffe6a8' : '#fff';
                 lctx.fillText(name, sx, box.y0 + size / 2 + 4.5);
                 if (sub) { lctx.font = '11px "PingFang SC","Microsoft YaHei","WenQuanYi Micro Hei",sans-serif'; lctx.fillStyle = '#b9c2cf'; lctx.fillText(sub, sx, box.y0 + size + 10); }
+                lctx.globalAlpha = 1;
+            }
+            drawDistrictLabels(R, w, h);
+        }
+        // 街区名：中等远近时显示；打开分区图层时一直显示
+        function drawDistrictLabels(R, w, h) {
+            const show = overlay ? R < 400 : R > 14 && R < 175;
+            if (!show) return;
+            const fadeR = overlay ? 1 : clamp(Math.min((R - 14) / 8, (175 - R) / 35), 0, 1);
+            const list = world.districts.filter(d => d.alive && world.towns[d.town].status !== 'abandoned').sort((a, b) => (b === selectedD) - (a === selectedD) || b.pop - a.pop);
+            let n = 0;
+            for (const d of list) {
+                if (n >= 70) break;
+                const tx = d.cx, ty = d.cy;
+                const top = Math.max(0, hAt(tx, ty)) + (d.maxLv >= 5 ? 0.4 + d.maxLv * FLOOR * 0.7 : 0.8) + 0.4;
+                v3.set(wx(tx), top, wz(ty)).project(camera);
+                if (v3.z > 1 || v3.x < -1.05 || v3.x > 1.05 || v3.y < -1.05 || v3.y > 1.05) continue;
+                const sx = (v3.x + 1) / 2 * w, sy = (1 - v3.y) / 2 * h;
+                const pal = districtPal(d), tname = City.DTYPES[d.type].n;
+                lctx.font = '600 12.5px "PingFang SC","Microsoft YaHei","WenQuanYi Micro Hei",sans-serif';
+                const tw = Math.max(lctx.measureText(d.name).width, tname.length * 10.5) + 10, th = 30;
+                const box = { x0: sx - tw / 2, x1: sx + tw / 2, y0: sy - th / 2, y1: sy + th / 2, d, t: world.towns[d.town] };
+                if (labelRects.some(o => !(box.x1 < o.x0 - 2 || box.x0 > o.x1 + 2 || box.y1 < o.y0 - 1 || box.y0 > o.y1 + 1))) continue;
+                labelRects.push(box); n++;
+                const oc = pal.ov, cc = [Math.pow(oc.r, 1 / 2.2) * 255, Math.pow(oc.g, 1 / 2.2) * 255, Math.pow(oc.b, 1 / 2.2) * 255];
+                lctx.globalAlpha = fadeR;
+                lctx.lineJoin = 'round'; lctx.lineWidth = 3.2; lctx.strokeStyle = 'rgba(16,20,26,0.82)';
+                lctx.fillStyle = d === selectedD ? '#ffe68a' : '#fbf6ea';
+                lctx.strokeText(d.name, sx, sy - 6); lctx.fillText(d.name, sx, sy - 6);
+                lctx.font = '500 10.5px "PingFang SC","Microsoft YaHei","WenQuanYi Micro Hei",sans-serif';
+                lctx.lineWidth = 2.6; lctx.strokeText(tname, sx + 5, sy + 8);
+                lctx.fillStyle = css(mixc(cc, [255, 255, 255], 0.35)); lctx.fillText(tname, sx + 5, sy + 8);
+                lctx.beginPath(); lctx.arc(sx - lctx.measureText(tname).width / 2 - 1, sy + 8, 3, 0, Math.PI * 2); lctx.fillStyle = css(cc); lctx.fill();
                 lctx.globalAlpha = 1;
             }
         }
@@ -1782,14 +2173,17 @@ window.City3D = {
         const api = {
             setWorld(w) {
                 world = w; selected = null; preview = null;
+                selectedD = null; palCache.clear(); ovVer = -1;
                 computeElev(); paintBase(0, 0, W - 1, H - 1); tctx.drawImage(baseCanvas, 0, 0);
-                sig.fill(0xffffffff); treesDirty = true; buildDirty = true; refresh(true);
+                sig.fill(0xffffffff); refresh(true);
                 if (firstFrame) { CAM.fx = CAM.tfx = 0; CAM.fz = CAM.tfz = 0; CAM.t = 0.98; CAM.yaw = CAM.tyaw = 0.2; }
                 frameSettled(); CAM.intro = true; CAM.tyaw = 0.65; firstFrame = false;
             },
-            terrainChanged() { if (!world) return; computeElev(); paintBase(0, 0, W - 1, H - 1); sig.fill(0xffffffff); treesDirty = true; refresh(true); },
+            terrainChanged() { if (!world) return; computeElev(); paintBase(0, 0, W - 1, H - 1); sig.fill(0xffffffff); refresh(true); },
             update() { refresh(false); },
-            setSelected(t) { selected = t; },
+            setSelected(t, d) { selected = t; selectedD = d || null; },
+            setOverlay(on) { overlay = !!on; ovMesh.visible = overlay; for (const c of chunks) c.bD = true; ovVer = -1; refresh(false); },
+            get overlay() { return overlay; },
             setPreview(set) { preview = set && set.size ? set : null; refresh(false); },
             resize() {
                 const w = container.clientWidth, h = container.clientHeight, dpr = Math.min(2, window.devicePixelRatio || 1);
@@ -1801,6 +2195,7 @@ window.City3D = {
                 keyMove(dt); directorStep(now, dt);
                 if (!DIR.on && now - CAM.lastInput > 30000 && !CAM.intro) CAM.tyaw += dt * 0.012;
                 const R = updateCamera(dt);
+                updateShadow(R);
                 seaMat.uniforms.uTime.value = rivMat.uniforms.uTime.value = now / 1000;
                 if (flash) {
                     const k = (now - flash.t) / 1800;
@@ -1816,7 +2211,7 @@ window.City3D = {
             setWatch(on) { DIR.on = on; DIR.until = 0; DIR.started = performance.now(); DIR.lastEvent = world ? world.events.length - 4 : -1; },
             get watching() { return DIR.on; },
             // 测试用
-            _debug: { CAM, scene, renderer, camera, P, T, tileAt, groundHit, hAt }
+            _debug: { CAM, scene, renderer, camera, chunks, perf, tileAt, groundHit, hAt, refresh }
         };
         return api;
     }
