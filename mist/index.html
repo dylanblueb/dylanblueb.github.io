@@ -164,17 +164,27 @@ void main(){
   bool hit = false;
 
   if(rd.y < 0.35){
-    float t = 0.03;
+    float t = 0.03, tp = t, hp = 1.0;
+    bool esc = false;
     for(int i = 0; i < 130; i++){
       vec3 p = ro + rd * t;
       float oct = clamp(6.5 - t * 0.2, 2.5, 6.0);
       float h = p.y - terrain(p.xz, oct);
       if(h < 0.0008 * t){ hit = true; break; }
-      if(p.y > 1.5 && rd.y > 0.0) break;
+      if(p.y > 1.5 && rd.y > 0.0){ esc = true; break; }
+      tp = t; hp = h;
       t += h * 0.3 + 0.0006 * t;
-      if(t > TMAX) break;
+      if(t > TMAX){ esc = true; break; }
     }
-    if(hit) thit = t;
+    // 掠过山脊的光线会把步数耗尽：以前被当成「没打中」画成天空，山脊边缘就出现一串亮点锯齿
+    if(!hit && !esc) hit = true;
+    if(hit){
+      // 在上一步与这一步之间线性插值，命中点更准，轮廓更平滑
+      vec3 p = ro + rd * t;
+      float h = p.y - terrain(p.xz, clamp(6.5 - t * 0.2, 2.5, 6.0));
+      if(h < 0.0 && hp > 0.0) t = tp + (t - tp) * hp / (hp - h);
+      thit = t;
+    }
   }
 
   if(hit){
@@ -182,7 +192,9 @@ void main(){
     float oct = clamp(6.5 - thit * 0.2, 2.5, 6.0);
     float e = 0.002 + 0.0012 * thit;
     float h0 = terrain(p.xz, oct);
-    vec3 n = normalize(vec3(h0 - terrain(p.xz + vec2(e, 0.0), oct), e, h0 - terrain(p.xz + vec2(0.0, e), oct)));
+    // 中心差分求法线：单侧差分在山脊轮廓处会跨到山脊另一侧，法线乱翻，轮廓上出现一串亮点
+    vec3 n = normalize(vec3(terrain(p.xz - vec2(e, 0.0), oct) - terrain(p.xz + vec2(e, 0.0), oct), 2.0 * e,
+                            terrain(p.xz - vec2(0.0, e), oct) - terrain(p.xz + vec2(0.0, e), oct)));
     float slope = 1.0 - n.y;
     float nz = noise(p.xz * 5.0);
     vec3 rock = mix(vec3(0.50, 0.47, 0.46), vec3(0.24, 0.25, 0.29), smoothstep(0.08, 0.45, slope));
@@ -230,7 +242,42 @@ void main(){
   col = col / (1.0 + 0.18 * col);
   col *= 1.0 - 0.35 * dot(uv * 0.9, uv * 0.9);
   col = pow(max(col, 0.0), vec3(0.4545));
-  col += (hash12(gl_FragCoord.xy + fract(uTime) * 71.0) - 0.5) * (2.0 / 255.0);
+  gl_FragColor = vec4(col, 1.0);
+}
+</script>
+
+<script id="fsPost" type="x-shader/x-fragment">
+precision mediump float;
+uniform sampler2D uTex;
+uniform vec2 uSrc;   // 场景纹理分辨率
+uniform vec2 uOut;   // 输出分辨率
+uniform float uTime;
+// FXAA（精简版）：在低分辨率场景纹理上找边缘、沿边方向混合，再双线性放大到屏幕
+float lum(vec3 c){ return dot(c, vec3(0.299, 0.587, 0.114)); }
+void main(){
+  vec2 uv = gl_FragCoord.xy / uOut;
+  vec2 px = 1.0 / uSrc;
+  vec3 rgbM = texture2D(uTex, uv).rgb;
+  vec3 rgbNW = texture2D(uTex, uv + vec2(-1.0, -1.0) * px).rgb;
+  vec3 rgbNE = texture2D(uTex, uv + vec2( 1.0, -1.0) * px).rgb;
+  vec3 rgbSW = texture2D(uTex, uv + vec2(-1.0,  1.0) * px).rgb;
+  vec3 rgbSE = texture2D(uTex, uv + vec2( 1.0,  1.0) * px).rgb;
+  float lM = lum(rgbM), lNW = lum(rgbNW), lNE = lum(rgbNE), lSW = lum(rgbSW), lSE = lum(rgbSE);
+  float lMin = min(lM, min(min(lNW, lNE), min(lSW, lSE)));
+  float lMax = max(lM, max(max(lNW, lNE), max(lSW, lSE)));
+  vec3 col = rgbM;
+  if(lMax - lMin > max(0.02, lMax * 0.08)){
+    vec2 dir = vec2(-((lNW + lNE) - (lSW + lSE)), (lNW + lSW) - (lNE + lSE));
+    float red = max((lNW + lNE + lSW + lSE) * 0.25 * 0.125, 1.0 / 128.0);
+    float rcp = 1.0 / (min(abs(dir.x), abs(dir.y)) + red);
+    dir = clamp(dir * rcp, -8.0, 8.0) * px;
+    vec3 a = 0.5 * (texture2D(uTex, uv + dir * (1.0 / 3.0 - 0.5)).rgb + texture2D(uTex, uv + dir * (2.0 / 3.0 - 0.5)).rgb);
+    vec3 b = a * 0.5 + 0.25 * (texture2D(uTex, uv - dir * 0.5).rgb + texture2D(uTex, uv + dir * 0.5).rgb);
+    float lB = lum(b);
+    col = (lB < lMin || lB > lMax) ? a : b;
+  }
+  vec2 q = fract(gl_FragCoord.xy * vec2(0.06711056, 0.00583715) + fract(uTime) * 7.1);
+  col += (fract(52.9829189 * fract(q.x + q.y)) - 0.5) * (2.0 / 255.0);
   gl_FragColor = vec4(col, 1.0);
 }
 </script>
@@ -254,8 +301,19 @@ void main(){
   gl.useProgram(pr);
   var buf = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, buf);
   gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1,-1, 3,-1, -1,3]), gl.STATIC_DRAW);
-  var loc = gl.getAttribLocation(pr, 'a'); gl.enableVertexAttribArray(loc); gl.vertexAttribPointer(loc, 2, gl.FLOAT, false, 0, 0);
+  gl.bindAttribLocation(pr, 0, 'a'); gl.linkProgram(pr); gl.useProgram(pr);
+  var loc = 0; gl.enableVertexAttribArray(loc); gl.vertexAttribPointer(loc, 2, gl.FLOAT, false, 0, 0);
   var U = {}; ['uRes','uTime','uPos','uHead','uLook','uCamY','uZen','uHor','uSunC','uSunDir','uLight','uAmb','uStars'].forEach(function(n){ U[n] = gl.getUniformLocation(pr, n); });
+  var pp = gl.createProgram();
+  gl.attachShader(pp, sh(gl.VERTEX_SHADER, vsSrc));
+  gl.attachShader(pp, sh(gl.FRAGMENT_SHADER, document.getElementById('fsPost').textContent));
+  gl.bindAttribLocation(pp, 0, 'a'); gl.linkProgram(pp);
+  var postOK = gl.getProgramParameter(pp, gl.LINK_STATUS);
+  var PU = {}; ['uTex','uSrc','uOut','uTime'].forEach(function(n){ PU[n] = gl.getUniformLocation(pp, n); });
+  var tex = gl.createTexture(), fbo = gl.createFramebuffer();
+  gl.bindTexture(gl.TEXTURE_2D, tex);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
 
   // ---- 色板：晨 / 午 / 暮 / 夜，缓慢轮换 ----
   var PAL = [
@@ -339,10 +397,21 @@ void main(){
   }
 
   // ---- 分辨率自适应 ----
-  var q = 0.5, base = Math.min(window.devicePixelRatio || 1, 2), W = 0, H = 0;
+  var q = 0.5, base = Math.min(window.devicePixelRatio || 1, 2), W = 0, H = 0, OW = 0, OH = 0;
   function resize(){
-    var w = Math.max(2, Math.round(innerWidth * base * q)), h = Math.max(2, Math.round(innerHeight * base * q));
-    if(w !== W || h !== H){ W = cv.width = w; H = cv.height = h; gl.viewport(0, 0, W, H); }
+    var ow = Math.max(2, Math.round(innerWidth * base)), oh = Math.max(2, Math.round(innerHeight * base));
+    if(ow !== OW || oh !== OH){ OW = cv.width = ow; OH = cv.height = oh; }
+    var w = Math.max(2, Math.round(ow * q)), h = Math.max(2, Math.round(oh * q));
+    if(!postOK){ if(w !== W || h !== H){ W = cv.width = w; H = cv.height = h; } return; }
+    if(w !== W || h !== H){
+      W = w; H = h;
+      gl.bindTexture(gl.TEXTURE_2D, tex);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, W, H, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
+      gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0);
+      if(gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE){ postOK = false; gl.bindFramebuffer(gl.FRAMEBUFFER, null); W = H = 0; resize(); return; }
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    }
   }
   addEventListener('resize', resize);
 
@@ -480,7 +549,18 @@ void main(){
     gl.uniform3fv(U.uZen, P.zen); gl.uniform3fv(U.uHor, P.hor); gl.uniform3fv(U.uSunC, P.sun);
     gl.uniform3fv(U.uSunDir, sd);
     gl.uniform1f(U.uLight, P.light); gl.uniform1f(U.uAmb, P.amb); gl.uniform1f(U.uStars, P.stars);
+    if(postOK){ gl.bindFramebuffer(gl.FRAMEBUFFER, fbo); }
+    gl.viewport(0, 0, W, H);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
+    if(postOK){
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+      gl.viewport(0, 0, OW, OH);
+      gl.useProgram(pp);
+      gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, tex);
+      gl.uniform1i(PU.uTex, 0); gl.uniform2f(PU.uSrc, W, H); gl.uniform2f(PU.uOut, OW, OH); gl.uniform1f(PU.uTime, simT % 3600);
+      gl.drawArrays(gl.TRIANGLES, 0, 3);
+      gl.useProgram(pr);
+    }
 
     idleT += dt;
     if(started && idleT > 5) ui.classList.add('hide');
