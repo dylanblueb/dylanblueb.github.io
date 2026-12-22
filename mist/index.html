@@ -35,6 +35,7 @@ canvas{position:fixed;inset:0;width:100%;height:100%;display:block}
 <div class="ui" id="ui">
   <a href="/">← 实验室</a>
   <span class="sp"></span>
+  <button id="bBird" title="跟拍飞鸟 / 第一人称（B）">鸟 开</button>
   <button id="bTilt" style="display:none">倾斜 开</button>
   <button id="bCal" style="display:none">归中</button>
   <button id="bInv" style="display:none">左右 反</button>
@@ -282,10 +283,42 @@ void main(){
 }
 </script>
 
+<script id="vsBird" type="x-shader/x-vertex">
+attribute vec3 aP; attribute vec3 aN; attribute vec3 aC;
+uniform vec3 uR, uU, uF; uniform vec2 uK;   // 相机基；uK = (2·焦距·H/W, 2·焦距)
+varying vec3 vN, vC, vV;
+void main(){
+  float x = dot(aP, uR), y = dot(aP, uU), z = dot(aP, uF);
+  const float n = 0.01, f = 20.0;
+  gl_Position = vec4(x * uK.x, y * uK.y, z * (f + n) / (f - n) - 2.0 * f * n / (f - n), z);
+  vN = aN; vC = aC; vV = aP;
+}
+</script>
+<script id="fsBird" type="x-shader/x-fragment">
+precision mediump float;
+uniform vec3 uZen, uHor, uSunC, uSunDir; uniform float uLight, uAmb; uniform vec2 uOut;
+varying vec3 vN, vC, vV;
+void main(){
+  vec3 n = normalize(vN), v = normalize(vV), L = normalize(uSunDir);
+  if(dot(n, v) > 0.0) n = -n;                       // 双面：总用朝向相机的那一面
+  float dif = max(dot(n, L), 0.0);
+  float back = pow(max(dot(v, L), 0.0), 3.0) * (1.0 - abs(dot(n, v)));   // 逆光时翼缘透亮
+  vec3 sky = mix(uHor, uZen, 0.5 + 0.5 * n.y);
+  vec3 c = vC * (uSunC * uLight * (0.25 + 1.05 * dif) + sky * (0.55 + 0.35 * n.y) + 0.06);
+  c += uSunC * uLight * back * 0.6 * vC;
+  float rim = pow(1.0 - abs(dot(n, v)), 3.0);
+  c += mix(uHor, uSunC, 0.5) * rim * 0.25;
+  c *= uAmb;
+  c = c / (1.0 + 0.18 * c);
+  vec2 uv = (gl_FragCoord.xy - 0.5 * uOut) / uOut.y;
+  c *= 1.0 - 0.35 * dot(uv * 0.9, uv * 0.9);
+  gl_FragColor = vec4(pow(max(c, 0.0), vec3(0.4545)), 1.0);
+}
+</script>
 <script>
 (function(){
   var cv = document.getElementById('cv');
-  var gl = cv.getContext('webgl', {antialias:false, alpha:false, powerPreference:'high-performance'});
+  var gl = cv.getContext('webgl', {antialias:true, depth:true, alpha:false, powerPreference:'high-performance'});
   if(!gl){ document.getElementById('err').style.display = 'flex'; return; }
   function sh(type, src){
     var s = gl.createShader(type); gl.shaderSource(s, src); gl.compileShader(s);
@@ -314,6 +347,16 @@ void main(){
   gl.bindTexture(gl.TEXTURE_2D, tex);
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+
+  // ---- 飞鸟程序 ----
+  var bp = gl.createProgram();
+  gl.attachShader(bp, sh(gl.VERTEX_SHADER, document.getElementById('vsBird').textContent));
+  gl.attachShader(bp, sh(gl.FRAGMENT_SHADER, document.getElementById('fsBird').textContent));
+  gl.bindAttribLocation(bp, 0, 'aP'); gl.bindAttribLocation(bp, 1, 'aN'); gl.bindAttribLocation(bp, 2, 'aC');
+  gl.linkProgram(bp);
+  var birdOK = gl.getProgramParameter(bp, gl.LINK_STATUS);
+  var BU = {}; ['uR','uU','uF','uK','uZen','uHor','uSunC','uSunDir','uLight','uAmb','uOut'].forEach(function(n){ BU[n] = gl.getUniformLocation(bp, n); });
+  var bbuf = gl.createBuffer();
 
   // ---- 色板：晨 / 午 / 暮 / 夜，缓慢轮换 ----
   var PAL = [
@@ -396,6 +439,132 @@ void main(){
     if(camY < fl){ camY = fl; camV = Math.max(camV, 0); }
   }
 
+  // ---- 飞鸟：简约低多边形燕鸥 ----
+  // 机体坐标：x 右、y 上、z 前，单位为半翼展；肩部关节绕机体纵轴转动（扑翼），肘部再折一次（外翼滞后）
+  var BIRD_S = 0.058;                      // 半翼展（世界单位）
+  var C_TOP = [0.93, 0.94, 0.96], C_BELLY = [0.98, 0.95, 0.90], C_TIP = [0.16, 0.18, 0.22], C_BEAK = [0.95, 0.55, 0.25];
+  var bird = { on: true, ph: 0, amt: 0, flapT: 2.0, glideT: 0, roll: 0, pitch: 0, prevHead: null, y: null };
+  try { if(localStorage.getItem('mistBird') === '0') bird.on = false; } catch(e){}
+  var bverts = new Float32Array(64 * 3 * 9), bn = 0;
+  function tri(a, b, c, ca, cb, cc){
+    var ux = b[0]-a[0], uy = b[1]-a[1], uz = b[2]-a[2], vx = c[0]-a[0], vy = c[1]-a[1], vz = c[2]-a[2];
+    var nx = uy*vz-uz*vy, ny = uz*vx-ux*vz, nz = ux*vy-uy*vx, l = Math.hypot(nx, ny, nz) || 1;
+    nx /= l; ny /= l; nz /= l;
+    var P = [a, b, c], CC = [ca, cb || ca, cc || ca];
+    for(var i = 0; i < 3; i++){ var o = bn * 9; bverts.set(P[i], o); bverts[o+3] = nx; bverts[o+4] = ny; bverts[o+5] = nz; bverts.set(CC[i], o + 6); bn++; }
+  }
+  function birdLocal(){
+    // 扑翼角：滑翔时微微上反；扑动时肩部大幅摆动，外翼滞后
+    var a = bird.amt, s1 = Math.sin(bird.ph), s2 = Math.sin(bird.ph - 0.9);
+    var sh = 0.10 + 0.62 * s1 * a, el = -0.06 - 0.45 * s2 * a - 0.10 * (1 - a);
+    var bob = -0.05 * s1 * a;
+    function wing(sx){   // sx = 1 右翼，-1 左翼
+      var rx = 0.09, cs = Math.cos(sh), ss = Math.sin(sh), ce = Math.cos(sh + el), se = Math.sin(sh + el);
+      function inner(d, z){ return [sx * (rx + d * cs), bob + d * ss, z]; }
+      var ed = 0.46, ex = rx + ed * cs, ey = bob + ed * ss;
+      function outer(d, z){ return [sx * (ex + d * ce), ey + d * se, z]; }
+      var R0 = [sx * rx, bob + 0.02, 0.20], R1 = [sx * rx, bob + 0.0, -0.14];
+      var E0 = inner(ed, 0.16), E1 = inner(ed - 0.03, -0.22);
+      var T = outer(0.52, -0.30), O1 = outer(0.22, -0.30);
+      var mid = [ (E1[0] + T[0]) / 2, (E1[1] + T[1]) / 2, -0.30 ];
+      if(sx > 0){
+        tri(R0, E0, E1, C_TOP); tri(R0, E1, R1, C_TOP);
+        tri(E0, T, O1, C_TOP, C_TIP, C_TOP); tri(E0, O1, E1, C_TOP);
+      } else {
+        tri(R0, E1, E0, C_TOP); tri(R0, R1, E1, C_TOP);
+        tri(E0, O1, T, C_TOP, C_TOP, C_TIP); tri(E0, E1, O1, C_TOP);
+      }
+    }
+    var b = bob;
+    var N = [0, b + 0.01, 0.62], Bk = [0, b - 0.005, 0.74], T = [0, b + 0.085, 0.18], Bo = [0, b - 0.075, 0.12],
+        Lf = [-0.10, b, 0.14], Rf = [0.10, b, 0.14], Tr = [0, b + 0.01, -0.42];
+    // 喙
+    tri(Bk, [0.025, b + 0.01, 0.6], [0, b + 0.03, 0.6], C_BEAK); tri(Bk, [0, b + 0.03, 0.6], [-0.025, b + 0.01, 0.6], C_BEAK);
+    tri(Bk, [-0.025, b + 0.01, 0.6], [0, b - 0.012, 0.6], C_BEAK); tri(Bk, [0, b - 0.012, 0.6], [0.025, b + 0.01, 0.6], C_BEAK);
+    // 身体：两头尖的纺锤
+    tri(N, T, Rf, C_TOP); tri(N, Rf, Bo, C_BELLY); tri(N, Bo, Lf, C_BELLY); tri(N, Lf, T, C_TOP);
+    tri(Tr, Rf, T, C_TOP); tri(Tr, Bo, Rf, C_BELLY); tri(Tr, Lf, Bo, C_BELLY); tri(Tr, T, Lf, C_TOP);
+    // 燕尾：两根细长叉尾
+    var a = [-0.09, b + 0.01, -0.38], c = [0.09, b + 0.01, -0.38], no = [0, b + 0.01, -0.62],
+        lt = [-0.22, b + 0.0, -0.98], rt = [0.22, b + 0.0, -0.98];
+    tri(Tr, a, no, C_TOP); tri(a, lt, no, C_TOP, C_TIP, C_TOP); tri(Tr, no, c, C_TOP); tri(no, rt, c, C_TOP, C_TIP, C_TOP);
+    wing(1); wing(-1);
+  }
+  function updateBird(dt){
+    // 扑翼节奏：平时滑翔，每隔几秒扑几下；爬升时扑得更勤
+    var climb = camV > 0.04;
+    if(bird.flapT > 0){ bird.flapT -= dt; if(bird.flapT <= 0) bird.glideT = 3 + Math.random() * 4; }
+    else { bird.glideT -= dt; if(bird.glideT <= 0 || (climb && bird.glideT > 0.6)) bird.flapT = 1.0 + Math.random() * 1.2; }
+    var want = bird.flapT > 0 ? 1 : 0;
+    bird.amt += (want - bird.amt) * (1 - Math.exp(-dt * (want ? 5 : 2.2)));
+    bird.ph += dt * (7.5 + 1.5 * bird.amt) * (0.25 + 0.75 * bird.amt);
+    // 转弯时侧倾，爬升/下降时抬头/低头
+    if(bird.prevHead === null) bird.prevHead = head;
+    var turn = (head - bird.prevHead) / Math.max(dt, 1e-4); bird.prevHead = head;
+    var rT = clamp(turn * 2.6, -0.7, 0.7), pT = clamp(Math.atan2(camV, speed) * 0.8, -0.4, 0.4);
+    var k = 1 - Math.exp(-dt * 3);
+    bird.roll += (rT - bird.roll) * k; bird.pitch += (pT - bird.pitch) * k;
+  }
+  // 跟拍相机：在鸟身后偏上，带一点滞后；左右拖动/倾斜绕着鸟转，上下改变机位高低
+  var camYaw = null, camPos = [0, 0, 0];
+  function chaseCam(dt){
+    var bx = pos[0], bz = pos[1], by = camY - 0.05;
+    var wantYaw = head + look[0] * 0.95;
+    if(camYaw === null) camYaw = wantYaw;
+    camYaw += (wantYaw - camYaw) * (1 - Math.exp(-dt * 2.2));
+    var op = clamp(0.17 - look[1] * 0.7, -0.12, 0.55), D = 0.42;
+    var cx = bx - Math.sin(camYaw) * Math.cos(op) * D, cz = bz - Math.cos(camYaw) * Math.cos(op) * D;
+    var cy = Math.max(by + Math.sin(op) * D, terrain(cx, cz, 5) + 0.1);
+    camPos = [cx, cy, cz];
+    // 瞄准鸟的稍上方，让鸟落在画面中央偏下
+    var ax = bx + Math.sin(head) * 0.06 - cx, ay = by + 0.045 - cy, az = bz + Math.cos(head) * 0.06 - cz;
+    var yaw = Math.atan2(ax, az), pit = Math.atan2(ay, Math.hypot(ax, az));
+    return { yaw: yaw, pit: pit, bpos: [bx, by, bz] };
+  }
+  function drawBird(cam, P, sd, ow, oh){
+    bn = 0; birdLocal();
+    var h = head, p = bird.pitch, r = bird.roll;
+    var f0 = [Math.sin(h) * Math.cos(p), Math.sin(p), Math.cos(h) * Math.cos(p)];
+    var r0 = [Math.cos(h), 0, -Math.sin(h)];
+    var u0 = [-Math.sin(h) * Math.sin(p), Math.cos(p), -Math.cos(h) * Math.sin(p)];
+    var cr = Math.cos(r), sr = Math.sin(r);
+    var R = [r0[0]*cr - u0[0]*sr, r0[1]*cr - u0[1]*sr, r0[2]*cr - u0[2]*sr];
+    var U = [u0[0]*cr + r0[0]*sr, u0[1]*cr + r0[1]*sr, u0[2]*cr + r0[2]*sr];
+    var o = [cam.bpos[0] - camPos[0], cam.bpos[1] - camPos[1], cam.bpos[2] - camPos[2]];
+    for(var i = 0; i < bn; i++){
+      var j = i * 9, x = bverts[j] * BIRD_S, y = bverts[j+1] * BIRD_S, z = bverts[j+2] * BIRD_S;
+      var nx = bverts[j+3], ny = bverts[j+4], nz = bverts[j+5];
+      bverts[j]   = o[0] + R[0]*x + U[0]*y + f0[0]*z;
+      bverts[j+1] = o[1] + R[1]*x + U[1]*y + f0[1]*z;
+      bverts[j+2] = o[2] + R[2]*x + U[2]*y + f0[2]*z;
+      bverts[j+3] = R[0]*nx + U[0]*ny + f0[0]*nz;
+      bverts[j+4] = R[1]*nx + U[1]*ny + f0[1]*nz;
+      bverts[j+5] = R[2]*nx + U[2]*ny + f0[2]*nz;
+    }
+    // 相机基：与场景着色器完全一致（shader 里俯仰会减 0.07）
+    var yw = cam.yaw, pt = cam.pit;
+    var CF = [Math.sin(yw) * Math.cos(pt), Math.sin(pt), Math.cos(yw) * Math.cos(pt)];
+    var CR = [Math.cos(yw), 0, -Math.sin(yw)];
+    var CU = [-Math.sin(yw) * Math.sin(pt), Math.cos(pt), -Math.cos(yw) * Math.sin(pt)];
+    gl.useProgram(bp);
+    gl.bindBuffer(gl.ARRAY_BUFFER, bbuf);
+    gl.bufferData(gl.ARRAY_BUFFER, bverts.subarray(0, bn * 9), gl.DYNAMIC_DRAW);
+    gl.enableVertexAttribArray(0); gl.enableVertexAttribArray(1); gl.enableVertexAttribArray(2);
+    gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 36, 0);
+    gl.vertexAttribPointer(1, 3, gl.FLOAT, false, 36, 12);
+    gl.vertexAttribPointer(2, 3, gl.FLOAT, false, 36, 24);
+    gl.uniform3fv(BU.uR, CR); gl.uniform3fv(BU.uU, CU); gl.uniform3fv(BU.uF, CF);
+    gl.uniform2f(BU.uK, 2 * 1.35 * oh / ow, 2 * 1.35);
+    gl.uniform3fv(BU.uZen, P.zen); gl.uniform3fv(BU.uHor, P.hor); gl.uniform3fv(BU.uSunC, P.sun); gl.uniform3fv(BU.uSunDir, sd);
+    gl.uniform1f(BU.uLight, P.light); gl.uniform1f(BU.uAmb, P.amb); gl.uniform2f(BU.uOut, ow, oh);
+    gl.enable(gl.DEPTH_TEST); gl.clear(gl.DEPTH_BUFFER_BIT);
+    gl.drawArrays(gl.TRIANGLES, 0, bn);
+    gl.disable(gl.DEPTH_TEST);
+    gl.disableVertexAttribArray(1); gl.disableVertexAttribArray(2);
+    gl.bindBuffer(gl.ARRAY_BUFFER, buf); gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
+    gl.useProgram(pr);
+  }
+
   // ---- 分辨率自适应 ----
   var q = 0.5, base = Math.min(window.devicePixelRatio || 1, 2), W = 0, H = 0, OW = 0, OH = 0;
   function resize(){
@@ -453,6 +622,12 @@ void main(){
     return Promise.resolve('n/a');
   }
   bTilt.onclick = function(){ tiltWanted = !tiltWanted; bTilt.textContent = '倾斜 ' + (tiltWanted ? '开' : '关'); bTilt.classList.toggle('off', !tiltWanted); if(tiltWanted) ref = tiltRaw ? tiltRaw.slice() : null; };
+  var bBird = document.getElementById('bBird');
+  function showBird(){ bBird.textContent = '鸟 ' + (bird.on ? '开' : '关'); bBird.classList.toggle('off', !bird.on); }
+  if(!birdOK){ bird.on = false; bBird.style.display = 'none'; }
+  showBird();
+  bBird.onclick = function(){ bird.on = !bird.on; camYaw = null; try { localStorage.setItem('mistBird', bird.on ? '1' : '0'); } catch(e){} showBird(); say(bird.on ? '跟拍飞鸟' : '第一人称', 1800); };
+  addEventListener('keydown', function(e){ if(e.key === 'b' || e.key === 'B'){ bBird.onclick(); wake(); } });
   bCal.onclick = function(){ if(tiltRaw){ ref = tiltRaw.slice(); say('已归中'); } };
 
   var drag = null, mouse = null;
@@ -542,10 +717,19 @@ void main(){
     resize();
     gl.uniform2f(U.uRes, W, H);
     gl.uniform1f(U.uTime, simT % 3600);
-    gl.uniform2f(U.uPos, pos[0], pos[1]);
-    gl.uniform1f(U.uHead, head);
-    gl.uniform2f(U.uLook, look[0], look[1]);
-    gl.uniform1f(U.uCamY, camY);
+    var cam = null;
+    if(bird.on){
+      updateBird(dt); cam = chaseCam(dt);
+      gl.uniform2f(U.uPos, camPos[0], camPos[2]);
+      gl.uniform1f(U.uHead, cam.yaw);
+      gl.uniform2f(U.uLook, 0, cam.pit + 0.07);
+      gl.uniform1f(U.uCamY, camPos[1]);
+    } else {
+      gl.uniform2f(U.uPos, pos[0], pos[1]);
+      gl.uniform1f(U.uHead, head);
+      gl.uniform2f(U.uLook, look[0], look[1]);
+      gl.uniform1f(U.uCamY, camY);
+    }
     gl.uniform3fv(U.uZen, P.zen); gl.uniform3fv(U.uHor, P.hor); gl.uniform3fv(U.uSunC, P.sun);
     gl.uniform3fv(U.uSunDir, sd);
     gl.uniform1f(U.uLight, P.light); gl.uniform1f(U.uAmb, P.amb); gl.uniform1f(U.uStars, P.stars);
@@ -561,6 +745,7 @@ void main(){
       gl.drawArrays(gl.TRIANGLES, 0, 3);
       gl.useProgram(pr);
     }
+    if(cam){ if(postOK) drawBird(cam, P, sd, OW, OH); else drawBird(cam, P, sd, W, H); }
 
     idleT += dt;
     if(started && idleT > 5) ui.classList.add('hide');
