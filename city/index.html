@@ -2192,6 +2192,25 @@ window.City3D = {
             DIR.until = now + 11000;
         }
 
+        // ---------- 着色器预热 ----------
+        // 有些网格开局是隐藏的（空的实例块、分区叠加层、选中高亮、落点光圈），它们第一次出现时
+        // 浏览器要现场编译着色器（含阴影用的深度着色器），会卡一下。开局时把所有物体临时设为可见、
+        // 主画面和阴影各画一遍，把要用到的着色器提前编好，之后再恢复原样。
+        let warmed = false;
+        function warmShaders() {
+            if (warmed) return; warmed = true;
+            const t0 = performance.now(), saved = [];
+            scene.traverse(o => { if (o.isMesh || o.isLine) { saved.push([o, o.visible]); o.visible = true; } });
+            const sz = renderer.getSize(new THREE.Vector2());
+            renderer.setScissorTest(true); renderer.setScissor(0, 0, 1, 1);   // 只画 1 个像素，省时间
+            renderer.shadowMap.needsUpdate = true;
+            try { renderer.compile(scene, camera); renderer.render(scene, camera); } catch (e) {}
+            renderer.setScissorTest(false); renderer.setScissor(0, 0, sz.x, sz.y);
+            for (const [o, v] of saved) o.visible = v;
+            renderer.shadowMap.needsUpdate = true;
+            perf.warmMs = performance.now() - t0;
+        }
+
         // ---------- 对外接口 ----------
         let lastT = performance.now(), firstFrame = true;
         const api = {
@@ -2202,6 +2221,7 @@ window.City3D = {
                 sig.fill(0xffffffff); refresh(true);
                 if (firstFrame) { CAM.fx = CAM.tfx = 0; CAM.fz = CAM.tfz = 0; CAM.t = 0.98; CAM.yaw = CAM.tyaw = 0.2; }
                 frameSettled(); CAM.intro = true; CAM.tyaw = 0.65; firstFrame = false;
+                warmShaders();
             },
             terrainChanged() { if (!world) return; computeElev(); paintBase(0, 0, W - 1, H - 1); sig.fill(0xffffffff); refresh(true); },
             update() { refresh(false); },
