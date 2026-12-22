@@ -36,14 +36,11 @@ canvas{position:fixed;inset:0;width:100%;height:100%;display:block}
   <a href="/">← 实验室</a>
   <span class="sp"></span>
   <button id="bBird" title="跟拍飞鸟 / 第一人称（B）">鸟 开</button>
-  <button id="bTilt" style="display:none">倾斜 开</button>
-  <button id="bCal" style="display:none">归中</button>
-  <button id="bInv" style="display:none">左右 反</button>
 </div>
 <div id="hint"></div>
 <div id="start">
   <h1>云 海</h1>
-  <p>一直向前飞，没有终点。<br>晨、午、暮、夜会自己轮换。<br>倾斜手机环顾四周，也可以用手指拖动。</p>
+  <p>一直向前飞，没有终点。<br>晨、午、暮、夜会自己轮换。<br>拖动画面，绕着鸟看四周。</p>
   <button id="go">轻触开始</button>
 </div>
 <div id="err">此浏览器不支持 WebGL，无法显示云海。</div>
@@ -408,7 +405,8 @@ void main(){
   function r01(n){ var x = Math.sin(n * 127.1 + 311.7) * 43758.5453; return x - Math.floor(x); }
   var pos = [100 + r01(seed) * 400, 100 + r01(seed + 1) * 400];
   var head = (r01(seed + 2) - 0.5) * 2;
-  var steer = 0, speed = 0.22;
+  var speed = 0.22, head0 = head;
+  var R1 = r01(seed + 11) * 6.283, R2 = r01(seed + 12) * 6.283, R3 = r01(seed + 13) * 6.283, R4 = r01(seed + 14) * 6.283, R5 = r01(seed + 15) * 6.283, R6 = r01(seed + 16) * 6.283;
   var phase = 0.35 + (seedMatch ? r01(seed + 3) * 4 : Math.random() * 4);
   var look = [0, 0], lookT = [0, 0];
   var T0 = performance.now(), simT = 0;
@@ -537,17 +535,18 @@ void main(){
     for(var i = 0; i <= 3; i++){ var dd = i * 0.12; hard = Math.max(hard, terrain(pos[0] + hx * dd, pos[1] + hy * dd, 5)); }
     hard += 0.13;
     if(bird.y === null){ bird.y = safe; bird.vy = 0; }
-    var rel = bird.y - safe;
+    // 目标高度也在缓慢起伏：有时贴着山脊和云面掠过，有时升到高处俯瞰
+    var w = 0.5 + 0.5 * Math.sin(simT * 0.061 + R5) * Math.cos(simT * 0.017 + R6);
+    var relT = -0.05 + 0.9 * w * w;
+    var err = bird.y - safe - relT;
     bird.modeT -= dt;
     if(bird.mode === 'flap'){
-      if(bird.modeT <= 0 || rel > 0.45) { bird.mode = (rel > 0.3 && Math.random() < 0.45) ? 'dive' : 'glide'; bird.modeT = bird.mode === 'dive' ? 2.5 + Math.random() * 2 : 3 + Math.random() * 4; }
+      if((bird.modeT <= 0 && err > -0.05) || err > 0.12){ bird.mode = err > 0.15 ? 'dive' : 'glide'; bird.modeT = bird.mode === 'dive' ? 2 + Math.random() * 2 : 2.5 + Math.random() * 3; }
     } else if(bird.mode === 'glide'){
-      if(rel < 0.04 || bird.modeT <= 0){
-        if(rel > 0.3 && Math.random() < 0.5){ bird.mode = 'dive'; bird.modeT = 2.5 + Math.random() * 2; }
-        else { bird.mode = 'flap'; bird.modeT = 1.2 + Math.random() * 1.4; }
-      }
+      if(err < -0.06){ bird.mode = 'flap'; bird.modeT = 1.0 + Math.random() * 1.2; }
+      else if(err > 0.22 || bird.modeT <= 0){ if(err > 0.08){ bird.mode = 'dive'; bird.modeT = 2 + Math.random() * 2; } else { bird.mode = 'flap'; bird.modeT = 0.8 + Math.random(); } }
     } else {   // dive
-      if(rel < 0.08 || bird.modeT <= 0){ bird.mode = 'flap'; bird.modeT = 1.6 + Math.random() * 1.2; }
+      if(err < 0.0 || bird.modeT <= 0){ bird.mode = err < -0.02 ? 'flap' : 'glide'; bird.modeT = bird.mode === 'flap' ? 1.2 + Math.random() : 2 + Math.random() * 2; }
     }
     if(bird.y < hard + 0.05 && bird.mode !== 'flap'){ bird.mode = 'flap'; bird.modeT = 1.5; }
     if(bird.y > 2.3 && bird.mode === 'flap'){ bird.mode = 'glide'; bird.modeT = 2; }
@@ -570,7 +569,7 @@ void main(){
     var k = 1 - Math.exp(-dt * 3);
     bird.roll += (rT - bird.roll) * k; bird.pitch += (pT - bird.pitch) * k;
   }
-  // 跟拍相机：在鸟身后偏上，带一点滞后；左右拖动/倾斜绕着鸟转，上下改变机位高低
+  // 跟拍相机：在鸟身后偏上，带一点滞后；左右拖动绕着鸟转，上下拖动改变机位高低
   var camYaw = null, camPos = [0, 0, 0];
   function chaseCam(dt){
     var bx = pos[0], bz = pos[1], by = bird.y;
@@ -649,53 +648,16 @@ void main(){
   }
   addEventListener('resize', resize);
 
-  // ---- 输入：倾斜 / 拖动 / 鼠标 ----
-  var tiltOn = false, tiltWanted = true, tiltSeen = false, ref = null, tiltRaw = null;
-  var bTilt = document.getElementById('bTilt'), bCal = document.getElementById('bCal'), bInv = document.getElementById('bInv');
-  var invX = false; try { if(localStorage.getItem('mistInvX2') === '1') invX = true; } catch(e){}
-  function showInv(){ bInv.textContent = '左右 ' + (invX ? '反' : '正'); }
-  showInv();
-  bInv.onclick = function(){ invX = !invX; try { localStorage.setItem('mistInvX2', invX ? '1' : '0'); } catch(e){} showInv(); };
-  function angle(){ return (screen.orientation && typeof screen.orientation.angle === 'number') ? screen.orientation.angle : (window.orientation || 0); }
-  // 用完整姿态（α β γ）算出手机背面所指的方向，再取水平方位角与俯仰角。
-  // 只用 β/γ 欧拉角时，手机竖握左右转到一定角度会遇到万向节奇点（γ 跨 ±90° 时 β 翻转 180°），视角会突然朝下。
-  function onOri(e){
-    if(e.beta == null || e.gamma == null) return;
-    tiltSeen = true;
-    var k = Math.PI / 180, a = (e.alpha || 0) * k, b = e.beta * k, g = e.gamma * k;
-    var ca = Math.cos(a), sa = Math.sin(a), cb = Math.cos(b), sb = Math.sin(b), cg = Math.cos(g), sg = Math.sin(g);
-    var bx = -(ca * sg + sa * sb * cg), by = -(sa * sg - ca * sb * cg), bz = -(cb * cg);   // 背面朝向（东、北、上）
-    var pit = Math.asin(clamp(bz, -1, 1));
-    var yaw = (tiltRaw && Math.abs(bz) > 0.97) ? tiltRaw[0] : Math.atan2(bx, by);   // 几乎朝正上/正下时方位角不可靠，沿用上一帧
-    if(tiltRaw){   // 方位角展开成连续值，避免跨 ±180° 时跳变
-      var d = yaw - tiltRaw[0]; d -= Math.round(d / (2 * Math.PI)) * 2 * Math.PI; yaw = tiltRaw[0] + d;
-    }
-    tiltRaw = [yaw, pit];
-    if(!ref) ref = tiltRaw.slice();
-  }
+  // ---- 输入：拖动（绕鸟环视）----
   function clamp(x, a, b){ return Math.max(a, Math.min(b, x)); }
-  function enableTilt(){
-    if(tiltOn) return; tiltOn = true;
-    addEventListener('deviceorientation', onOri);
-    bTilt.style.display = bCal.style.display = bInv.style.display = '';
-  }
-  function askTilt(){
-    if(typeof DeviceOrientationEvent !== 'undefined' && typeof DeviceOrientationEvent.requestPermission === 'function'){
-      return DeviceOrientationEvent.requestPermission().then(function(s){ if(s === 'granted') enableTilt(); return s; }).catch(function(){ return 'error'; });
-    }
-    if('DeviceOrientationEvent' in window){ enableTilt(); }
-    return Promise.resolve('n/a');
-  }
-  bTilt.onclick = function(){ tiltWanted = !tiltWanted; bTilt.textContent = '倾斜 ' + (tiltWanted ? '开' : '关'); bTilt.classList.toggle('off', !tiltWanted); if(tiltWanted) ref = tiltRaw ? tiltRaw.slice() : null; };
   var bBird = document.getElementById('bBird');
   function showBird(){ bBird.textContent = '鸟 ' + (bird.on ? '开' : '关'); bBird.classList.toggle('off', !bird.on); }
   if(!birdOK){ bird.on = false; bBird.style.display = 'none'; }
   showBird();
   bBird.onclick = function(){ bird.on = !bird.on; camYaw = null; bird.y = null; speed = 0.22; try { localStorage.setItem('mistBird', bird.on ? '1' : '0'); } catch(e){} showBird(); say(bird.on ? '跟拍飞鸟' : '第一人称', 1800); };
   addEventListener('keydown', function(e){ if(e.key === 'b' || e.key === 'B'){ bBird.onclick(); wake(); } });
-  bCal.onclick = function(){ if(tiltRaw){ ref = tiltRaw.slice(); say('已归中'); } };
 
-  var drag = null, mouse = null;
+  var drag = null;
   addEventListener('pointerdown', function(e){
     if(e.target.closest('.ui') || e.target.id === 'go') return;
     drag = {x:e.clientX, y:e.clientY, lx:lookT[0], ly:lookT[1]}; wake();
@@ -705,8 +667,7 @@ void main(){
     if(drag){
       lookT[0] = clamp(drag.lx + (e.clientX - drag.x) / innerWidth * 1.8, -0.9, 0.9);
       lookT[1] = clamp(drag.ly - (e.clientY - drag.y) / innerHeight * 1.0, -0.45, 0.5);
-    } else if(e.pointerType === 'mouse'){
-      mouse = [(e.clientX / innerWidth - 0.5), (0.5 - e.clientY / innerHeight)];
+
     }
   });
   function endDrag(){ drag = null; lookT[0] = lookT[1] = 0; }
@@ -721,11 +682,7 @@ void main(){
   document.getElementById('go').addEventListener('click', function(){
     if(started) return; started = true;
     startEl.classList.add('gone');
-    askTilt().then(function(s){
-      if(s === 'denied') say('未授权倾斜：可以用手指拖动环顾', 5000);
-      else if(tiltOn) { say('倾斜手机，环顾四周', 5000); setTimeout(function(){ if(!tiltSeen){ tiltOn = false; removeEventListener('deviceorientation', onOri); bTilt.style.display = bCal.style.display = bInv.style.display = 'none'; say('此设备没有倾斜传感器：用鼠标或手指拖动环顾', 5000); } }, 1500); }
-      else say('用手指拖动（或移动鼠标）环顾四周', 5000);
-    });
+    say('拖动画面，绕着鸟看四周', 5000);
     try { if(navigator.wakeLock) navigator.wakeLock.request('screen').catch(function(){}); } catch(e){}
     T0 = performance.now(); last = T0;
   });
@@ -752,24 +709,11 @@ void main(){
 
     // 目标视角
     var tx = lookT[0], ty = lookT[1];
-    if(tiltOn && tiltWanted && tiltRaw && ref && !drag){
-      // 超出可转范围时让参考点跟着走：转回来立刻有反应，不会卡在边上
-      var dx = tiltRaw[0] - ref[0];
-      if(dx > 0.8) ref[0] = tiltRaw[0] - 0.8; else if(dx < -0.8) ref[0] = tiltRaw[0] + 0.8;
-      var dy = (tiltRaw[1] - ref[1]) * 0.8;
-      if(dy > 0.5) ref[1] = tiltRaw[1] - 0.5 / 0.8; else if(dy < -0.45) ref[1] = tiltRaw[1] + 0.45 / 0.8;
-      tx = clamp((tiltRaw[0] - ref[0]) * (invX ? -1.0 : 1.0), -0.8, 0.8);
-      ty = clamp((tiltRaw[1] - ref[1]) * 0.8, -0.45, 0.5);
-    } else if(mouse && !drag){
-      tx = mouse[0] * 1.2; ty = mouse[1] * 0.6;
-    }
     var s = 1 - Math.exp(-dt * 4);
     look[0] += (tx - look[0]) * s; look[1] += (ty - look[1]) * s;
 
-    // 航向：自动缓缓蜿蜒 + 你的倾斜带来的转向
-    steer += look[0] * 0.10 * dt;
-    var auto = 0.35 * Math.sin(simT * 0.041) + 0.22 * Math.sin(simT * 0.0173 + 1.3);
-    head = steer + auto;
+    // 航向：几段不同周期的正弦叠加，相位随种子而定——转弯随机但连贯，总体方向会慢慢漂移，能穿过不同场景
+    head = head0 + 0.55 * Math.sin(simT * 0.047 + R1) + 0.40 * Math.sin(simT * 0.023 + R2) + 0.9 * Math.sin(simT * 0.0081 + R3) + 0.12 * Math.sin(simT * 0.13 + R4);
     pos[0] += Math.sin(head) * speed * dt;
     pos[1] += Math.cos(head) * speed * dt;
     updateCam(dt);
