@@ -58,6 +58,7 @@ uniform vec2 uLook;
 uniform float uCamY;
 uniform vec3 uZen, uHor, uSunC, uSunDir;
 uniform float uLight, uAmb, uStars;
+uniform vec3 uBio;   // 相机所在地貌区（台地、石林、雪原），平滑过渡，用来给远处雾气调色
 
 const float SC = 0.26;
 const float TMAX = 40.0;
@@ -74,6 +75,11 @@ float noise(vec2 p){
   float a = hash12(i), b = hash12(i + vec2(1,0)), c = hash12(i + vec2(0,1)), d = hash12(i + vec2(1,1));
   return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
 }
+// 随机场景：用一层很低频的噪声把世界分成几种地貌区，飞着飞着就会进入不同的场景
+//   biome 高 → 赤色台地（层层台阶的峡谷）；biome 低 → 石林云谷（尖峭的峰林，云更浓）；其余 → 云海群峰
+float gK = 1.0;   // 地形陡峭系数：步进时除以它，台地/石林的陡壁才不会被光线穿过
+float biomeN(vec2 p){ return noise(p * 0.018 + vec2(-41.7, 23.9)); }
+float snowN(vec2 p){ return noise(p * 0.011 + vec2(5.2, -9.1)); }
 float terrain(vec2 p, float oct){
   vec2 q = p * SC;
   float h = 0.0, a = 0.5, w = 1.0;
@@ -90,7 +96,13 @@ float terrain(vec2 p, float oct){
   float big = noise(p * 0.035 + vec2(17.3, 4.1));
   float t = clamp((big - 0.15) / 0.7, 0.0, 1.0);
   float m = 0.25 + t * t * (3.0 - 2.0 * t);
-  return h * m * 1.2;
+  float h0 = h * m * 1.2;
+  float b = biomeN(p);
+  float wM = smoothstep(0.60, 0.70, b), wS = 1.0 - smoothstep(0.30, 0.40, b);
+  if(wM > 0.0){ float tt = h0 * 7.0; float hT = (floor(tt) + smoothstep(0.3, 1.0, fract(tt))) / 7.0; h0 = mix(h0, hT * 0.9, wM); }
+  if(wS > 0.0){ h0 = mix(h0, h0 * (0.35 + 0.85 * h0), wS); }
+  gK = 1.0 + 1.3 * wM + 1.4 * wS;
+  return h0;
 }
 float fbm(vec2 p){
   float s = 0.0, a = 0.5;
@@ -160,6 +172,7 @@ void main(){
   vec3 L = normalize(uSunDir);
 
   vec3 fogCol = mix(uHor, uSunC, pow(max(dot(rd, L), 0.0), 5.0) * 0.35 * uLight) ;
+  fogCol *= mix(vec3(1.0), vec3(1.10, 0.96, 0.84), uBio.x * 0.6) * mix(vec3(1.0), vec3(0.94, 1.02, 1.0), uBio.y * 0.5) * mix(vec3(1.0), vec3(1.02, 1.03, 1.08), uBio.z * 0.5);
   vec3 col;
   float thit = TMAX;
   bool hit = false;
@@ -174,7 +187,7 @@ void main(){
       if(h < 0.0008 * t){ hit = true; break; }
       if(p.y > 1.5 && rd.y > 0.0){ esc = true; break; }
       tp = t; hp = h;
-      t += h * 0.3 + 0.0006 * t;
+      t += h * 0.3 / gK + 0.0006 * t;
       if(t > TMAX){ esc = true; break; }
     }
     // 掠过山脊的光线会把步数耗尽：以前被当成「没打中」画成天空，山脊边缘就出现一串亮点锯齿
@@ -202,6 +215,17 @@ void main(){
     vec3 low = vec3(0.20, 0.29, 0.24) * (0.8 + 0.4 * nz);
     vec3 c = mix(low, rock, smoothstep(0.2, 0.55, p.y + 0.12 * (nz - 0.5)));
     float snow = smoothstep(0.62, 0.78, p.y + 0.07 * (nz - 0.5) - slope * 0.45);
+    float bb = biomeN(p.xz), bM = smoothstep(0.60, 0.70, bb), bS = 1.0 - smoothstep(0.30, 0.40, bb);
+    float bW = smoothstep(0.62, 0.72, snowN(p.xz)) * (1.0 - bM);
+    // 石林：低处青绿、石色偏冷
+    c = mix(c, mix(vec3(0.15, 0.30, 0.21) * (0.8 + 0.4 * nz), vec3(0.30, 0.31, 0.34), smoothstep(0.35, 0.95, p.y + 0.1 * (nz - 0.5))), bS * 0.85);
+    // 台地：赤色砂岩，按高度分层，陡壁更深
+    vec3 sand = mix(vec3(0.70, 0.38, 0.24), vec3(0.88, 0.64, 0.44), 0.5 + 0.5 * sin(p.y * 44.0 + nz * 1.6));
+    sand *= mix(1.0, 0.72, smoothstep(0.15, 0.6, slope));
+    c = mix(c, sand, bM);
+    // 雪原：雪线压低
+    snow = mix(snow, smoothstep(0.22, 0.40, p.y + 0.07 * (nz - 0.5) - slope * 0.35), bW);
+    snow *= 1.0 - bM;
     c = mix(c, vec3(0.93, 0.95, 1.0), snow);
     float dif = clamp(dot(n, L), 0.0, 1.0);
     float sh = dif > 0.0 ? softShadow(p + n * 0.004, L) : 0.0;
@@ -219,7 +243,8 @@ void main(){
     if(tc > 0.0 && tc < thit){
       vec2 cp = ro.xz + rd.xz * tc;
       vec2 drift = vec2(uTime * 0.006, uTime * 0.004);
-      float d = smoothstep(0.34, 0.74, fbm(cp * 0.5 + drift));
+      float cb = biomeN(cp), cM = smoothstep(0.58, 0.70, cb), cS = 1.0 - smoothstep(0.30, 0.42, cb);
+      float d = smoothstep(0.34 - 0.14 * cS + 0.22 * cM, 0.74 - 0.10 * cS + 0.22 * cM, fbm(cp * 0.5 + drift));
       float a = 1.0 - exp(-(thit - tc) * 4.0 * (0.12 + d));
       float lit = clamp(0.5 + 3.0 * (fbm(cp * 0.5 + drift) - fbm(cp * 0.5 + drift + L.xz * 0.1)), 0.0, 1.0);
       vec3 sunLit = uSunC * uLight * 0.85 + mix(uZen, uHor, 0.6) * 0.75;
@@ -336,7 +361,7 @@ void main(){
   gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1,-1, 3,-1, -1,3]), gl.STATIC_DRAW);
   gl.bindAttribLocation(pr, 0, 'a'); gl.linkProgram(pr); gl.useProgram(pr);
   var loc = 0; gl.enableVertexAttribArray(loc); gl.vertexAttribPointer(loc, 2, gl.FLOAT, false, 0, 0);
-  var U = {}; ['uRes','uTime','uPos','uHead','uLook','uCamY','uZen','uHor','uSunC','uSunDir','uLight','uAmb','uStars'].forEach(function(n){ U[n] = gl.getUniformLocation(pr, n); });
+  var U = {}; ['uRes','uTime','uPos','uHead','uLook','uCamY','uZen','uHor','uSunC','uSunDir','uLight','uAmb','uStars','uBio'].forEach(function(n){ U[n] = gl.getUniformLocation(pr, n); });
   var pp = gl.createProgram();
   gl.attachShader(pp, sh(gl.VERTEX_SHADER, vsSrc));
   gl.attachShader(pp, sh(gl.FRAGMENT_SHADER, document.getElementById('fsPost').textContent));
@@ -414,7 +439,20 @@ void main(){
     }
     var big = noise(F(px * F(0.035)) + 17.3, F(py * F(0.035)) + 4.1);
     var t = Math.min(1, Math.max(0, (big - 0.15) / 0.7));
-    return h * (0.25 + t * t * (3 - 2 * t)) * 1.2;
+    var h0 = h * (0.25 + t * t * (3 - 2 * t)) * 1.2;
+    var b = biomeN(px, py), wM = smst(0.60, 0.70, b), wS = 1 - smst(0.30, 0.40, b);
+    if(wM > 0){ var tt = h0 * 7; var hT = (Math.floor(tt) + smst(0.3, 1.0, tt - Math.floor(tt))) / 7; h0 = h0 + (hT * 0.9 - h0) * wM; }
+    if(wS > 0){ h0 = h0 + (h0 * (0.35 + 0.85 * h0) - h0) * wS; }
+    return h0;
+  }
+  function smst(a, b, x){ var t = Math.min(1, Math.max(0, (x - a) / (b - a))); return t * t * (3 - 2 * t); }
+  function biomeN(px, py){ return noise(F(px * F(0.018)) - 41.7, F(py * F(0.018)) + 23.9); }
+  function snowN(px, py){ return noise(F(px * F(0.011)) + 5.2, F(py * F(0.011)) - 9.1); }
+  // 当前所在场景：0 云海群峰、1 赤色台地、2 石林云谷、3 雪原
+  var SCENES = ['云海群峰', '赤色台地', '石林云谷', '雪原'];
+  function sceneAt(px, py){
+    var b = biomeN(px, py), wM = smst(0.60, 0.70, b), wS = 1 - smst(0.30, 0.40, b), wW = smst(0.62, 0.72, snowN(px, py)) * (1 - wM);
+    return [wM, wS, wW];
   }
   function smax(a, b, k){ var m = Math.max(a, b); return m + Math.log(Math.exp(k * (a - m)) + Math.exp(k * (b - m))) / k; }
 
@@ -443,7 +481,7 @@ void main(){
   // 机体坐标：x 右、y 上、z 前，单位为半翼展；肩部关节绕机体纵轴转动（扑翼），肘部再折一次（外翼滞后）
   var BIRD_S = 0.058;                      // 半翼展（世界单位）
   var C_TOP = [0.93, 0.94, 0.96], C_BELLY = [0.98, 0.95, 0.90], C_TIP = [0.16, 0.18, 0.22], C_BEAK = [0.95, 0.55, 0.25];
-  var bird = { on: true, ph: 0, amt: 0, flapT: 2.0, glideT: 0, roll: 0, pitch: 0, prevHead: null, y: null };
+  var bird = { on: true, ph: 0, amt: 0, mode: 'glide', modeT: 3, roll: 0, pitch: 0, prevHead: null, y: null, vy: 0, tuck: 0 };
   try { if(localStorage.getItem('mistBird') === '0') bird.on = false; } catch(e){}
   var bverts = new Float32Array(64 * 3 * 9), bn = 0;
   function tri(a, b, c, ca, cb, cc){
@@ -456,7 +494,8 @@ void main(){
   function birdLocal(){
     // 扑翼角：滑翔时微微上反；扑动时肩部大幅摆动，外翼滞后
     var a = bird.amt, s1 = Math.sin(bird.ph), s2 = Math.sin(bird.ph - 0.9);
-    var sh = 0.10 + 0.62 * s1 * a, el = -0.06 - 0.45 * s2 * a - 0.10 * (1 - a);
+    var tk = bird.tuck;
+    var sh = 0.10 + 0.62 * s1 * a - 0.08 * tk, el = -0.06 - 0.45 * s2 * a - 0.10 * (1 - a) - 0.12 * tk;
     var bob = -0.05 * s1 * a;
     function wing(sx){   // sx = 1 右翼，-1 左翼
       var rx = 0.09, cs = Math.cos(sh), ss = Math.sin(sh), ce = Math.cos(sh + el), se = Math.sin(sh + el);
@@ -465,7 +504,7 @@ void main(){
       function outer(d, z){ return [sx * (ex + d * ce), ey + d * se, z]; }
       var R0 = [sx * rx, bob + 0.02, 0.20], R1 = [sx * rx, bob + 0.0, -0.14];
       var E0 = inner(ed, 0.16), E1 = inner(ed - 0.03, -0.22);
-      var T = outer(0.52, -0.30), O1 = outer(0.22, -0.30);
+      var T = outer(0.52 * (1 - 0.4 * tk), -0.30 - 0.22 * tk), O1 = outer(0.22 * (1 - 0.3 * tk), -0.30 - 0.08 * tk);
       var mid = [ (E1[0] + T[0]) / 2, (E1[1] + T[1]) / 2, -0.30 ];
       if(sx > 0){
         tri(R0, E0, E1, C_TOP); tri(R0, E1, R1, C_TOP);
@@ -490,29 +529,55 @@ void main(){
     tri(Tr, a, no, C_TOP); tri(a, lt, no, C_TOP, C_TIP, C_TOP); tri(Tr, no, c, C_TOP); tri(no, rt, c, C_TOP, C_TIP, C_TOP);
     wing(1); wing(-1);
   }
+  // 飞行力学（跟拍模式）：拍翅膀产生升力向上爬升、略微减速；滑翔缓缓下沉；
+  // 俯冲（向前下滑翔）时用高度换速度，越冲越快；爬升时把速度换回高度。
   function updateBird(dt){
-    // 扑翼节奏：平时滑翔，每隔几秒扑几下；爬升时扑得更勤
-    var climb = camV > 0.04;
-    if(bird.flapT > 0){ bird.flapT -= dt; if(bird.flapT <= 0) bird.glideT = 3 + Math.random() * 4; }
-    else { bird.glideT -= dt; if(bird.glideT <= 0 || (climb && bird.glideT > 0.6)) bird.flapT = 1.0 + Math.random() * 1.2; }
-    var want = bird.flapT > 0 ? 1 : 0;
+    var safe = camTarget(pos[0], pos[1], head) - 0.05;   // 跟随地形的舒适高度
+    var hx = Math.sin(head), hy = Math.cos(head), hard = 0;
+    for(var i = 0; i <= 3; i++){ var dd = i * 0.12; hard = Math.max(hard, terrain(pos[0] + hx * dd, pos[1] + hy * dd, 5)); }
+    hard += 0.13;
+    if(bird.y === null){ bird.y = safe; bird.vy = 0; }
+    var rel = bird.y - safe;
+    bird.modeT -= dt;
+    if(bird.mode === 'flap'){
+      if(bird.modeT <= 0 || rel > 0.45) { bird.mode = (rel > 0.3 && Math.random() < 0.45) ? 'dive' : 'glide'; bird.modeT = bird.mode === 'dive' ? 2.5 + Math.random() * 2 : 3 + Math.random() * 4; }
+    } else if(bird.mode === 'glide'){
+      if(rel < 0.04 || bird.modeT <= 0){
+        if(rel > 0.3 && Math.random() < 0.5){ bird.mode = 'dive'; bird.modeT = 2.5 + Math.random() * 2; }
+        else { bird.mode = 'flap'; bird.modeT = 1.2 + Math.random() * 1.4; }
+      }
+    } else {   // dive
+      if(rel < 0.08 || bird.modeT <= 0){ bird.mode = 'flap'; bird.modeT = 1.6 + Math.random() * 1.2; }
+    }
+    if(bird.y < hard + 0.05 && bird.mode !== 'flap'){ bird.mode = 'flap'; bird.modeT = 1.5; }
+    if(bird.y > 2.3 && bird.mode === 'flap'){ bird.mode = 'glide'; bird.modeT = 2; }
+    var vyT = bird.mode === 'flap' ? 0.15 : bird.mode === 'dive' ? -0.17 : -0.035;
+    bird.vy += (vyT - bird.vy) * (1 - Math.exp(-dt * (bird.mode === 'flap' ? 2.2 : 1.4)));
+    // 速度：下沉加速、爬升减速，拍翅有一点推力，空气阻力把速度拉回巡航值
+    var acc = -bird.vy * 1.4 + (bird.mode === 'flap' ? 0.12 : 0) - (speed - 0.22) * 0.6;
+    speed = clamp(speed + acc * dt, 0.15, 0.56);
+    bird.y += bird.vy * dt;
+    if(bird.y < hard){ bird.y = hard; bird.vy = Math.max(bird.vy, 0); }
+    // 翅膀动画
+    var want = bird.mode === 'flap' ? 1 : 0;
     bird.amt += (want - bird.amt) * (1 - Math.exp(-dt * (want ? 5 : 2.2)));
+    bird.tuck += ((bird.mode === 'dive' ? 1 : 0) - bird.tuck) * (1 - Math.exp(-dt * 2.5));
     bird.ph += dt * (7.5 + 1.5 * bird.amt) * (0.25 + 0.75 * bird.amt);
-    // 转弯时侧倾，爬升/下降时抬头/低头
+    // 转弯时侧倾，爬升抬头、俯冲低头
     if(bird.prevHead === null) bird.prevHead = head;
     var turn = (head - bird.prevHead) / Math.max(dt, 1e-4); bird.prevHead = head;
-    var rT = clamp(turn * 2.6, -0.7, 0.7), pT = clamp(Math.atan2(camV, speed) * 0.8, -0.4, 0.4);
+    var rT = clamp(turn * 2.6, -0.7, 0.7), pT = clamp(Math.atan2(bird.vy, speed) * 0.95, -0.55, 0.45);
     var k = 1 - Math.exp(-dt * 3);
     bird.roll += (rT - bird.roll) * k; bird.pitch += (pT - bird.pitch) * k;
   }
   // 跟拍相机：在鸟身后偏上，带一点滞后；左右拖动/倾斜绕着鸟转，上下改变机位高低
   var camYaw = null, camPos = [0, 0, 0];
   function chaseCam(dt){
-    var bx = pos[0], bz = pos[1], by = camY - 0.05;
+    var bx = pos[0], bz = pos[1], by = bird.y;
     var wantYaw = head + look[0] * 0.95;
     if(camYaw === null) camYaw = wantYaw;
     camYaw += (wantYaw - camYaw) * (1 - Math.exp(-dt * 2.2));
-    var op = clamp(0.17 - look[1] * 0.7, -0.12, 0.55), D = 0.42;
+    var op = clamp(0.17 - look[1] * 0.7 - bird.pitch * 0.35, -0.12, 0.55), D = 0.42 + (speed - 0.22) * 0.35;   // 越快镜头拉得越远
     var cx = bx - Math.sin(camYaw) * Math.cos(op) * D, cz = bz - Math.cos(camYaw) * Math.cos(op) * D;
     var cy = Math.max(by + Math.sin(op) * D, terrain(cx, cz, 5) + 0.1);
     camPos = [cx, cy, cz];
@@ -626,7 +691,7 @@ void main(){
   function showBird(){ bBird.textContent = '鸟 ' + (bird.on ? '开' : '关'); bBird.classList.toggle('off', !bird.on); }
   if(!birdOK){ bird.on = false; bBird.style.display = 'none'; }
   showBird();
-  bBird.onclick = function(){ bird.on = !bird.on; camYaw = null; try { localStorage.setItem('mistBird', bird.on ? '1' : '0'); } catch(e){} showBird(); say(bird.on ? '跟拍飞鸟' : '第一人称', 1800); };
+  bBird.onclick = function(){ bird.on = !bird.on; camYaw = null; bird.y = null; speed = 0.22; try { localStorage.setItem('mistBird', bird.on ? '1' : '0'); } catch(e){} showBird(); say(bird.on ? '跟拍飞鸟' : '第一人称', 1800); };
   addEventListener('keydown', function(e){ if(e.key === 'b' || e.key === 'B'){ bBird.onclick(); wake(); } });
   bCal.onclick = function(){ if(tiltRaw){ ref = tiltRaw.slice(); say('已归中'); } };
 
@@ -669,7 +734,7 @@ void main(){
   });
 
   // ---- 主循环 ----
-  var last = performance.now(), acc = 0, nfr = 0;
+  var last = performance.now(), acc = 0, nfr = 0, bio = [0, 0, 0], curScene = -1, lastSceneSay = -99;
   function frame(now){
     requestAnimationFrame(frame);
     if(document.hidden) return;
@@ -733,6 +798,12 @@ void main(){
     gl.uniform3fv(U.uZen, P.zen); gl.uniform3fv(U.uHor, P.hor); gl.uniform3fv(U.uSunC, P.sun);
     gl.uniform3fv(U.uSunDir, sd);
     gl.uniform1f(U.uLight, P.light); gl.uniform1f(U.uAmb, P.amb); gl.uniform1f(U.uStars, P.stars);
+    // 场景：雾气调色平滑跟随；进入新场景时提示名字
+    var sc = sceneAt(pos[0], pos[1]), kb = 1 - Math.exp(-dt * 0.5);
+    for(var bi = 0; bi < 3; bi++) bio[bi] += (sc[bi] - bio[bi]) * kb;
+    gl.uniform3f(U.uBio, bio[0], bio[1], bio[2]);
+    var dom = sc[0] > 0.6 ? 1 : sc[1] > 0.6 ? 2 : sc[2] > 0.6 ? 3 : (sc[0] < 0.2 && sc[1] < 0.2 && sc[2] < 0.2) ? 0 : curScene;
+    if(dom !== curScene){ curScene = dom; if(started && simT - lastSceneSay > 8){ say('— ' + SCENES[dom] + ' —', 4000); lastSceneSay = simT; } }
     if(postOK){ gl.bindFramebuffer(gl.FRAMEBUFFER, fbo); }
     gl.viewport(0, 0, W, H);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
@@ -752,7 +823,7 @@ void main(){
   }
   resize();
   requestAnimationFrame(frame);
-  window.__mist = {setPhase:function(p){ phase = p; }, q:function(){ return q; }, cam:function(){ return {y:camY, v:camV, ground:terrain(pos[0], pos[1], 6)}; }, terrain:terrain};
+  window.__mist = {setPhase:function(p){ phase = p; }, teleport:function(x, y){ pos[0] = x; pos[1] = y; camY = null; bird.y = null; }, bird:function(){ return {mode:bird.mode, y:bird.y, vy:bird.vy, speed:speed, scene:curScene, ground:terrain(pos[0], pos[1], 6)}; }, sceneAt:sceneAt, q:function(){ return q; }, cam:function(){ return {y:camY, v:camV, ground:terrain(pos[0], pos[1], 6)}; }, terrain:terrain};
 })();
 </script>
 </body>
